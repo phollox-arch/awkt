@@ -1,0 +1,208 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Monolithic global DOF manager supporting multi-field and multi-domain problems."""
+
+from __future__ import annotations
+
+from typing import Dict, List, Sequence, Tuple
+import numpy as np
+from numpy.typing import NDArray
+
+from awkt.dof.fields import DirichletBC, Field
+from awkt.mesh.geometry import Geometry
+
+
+class DOFManager:
+    """Maps nodal field components across one or more domains to global DOF indices.
+
+    Attributes:
+        geometry: Underlying ``Geometry``.
+        fields: Ordered dictionary of registered ``Field`` objects.
+        n_dofs: Total number of active global DOFs.
+        node_dofs: Per-field array of shape ``(n_nodes, n_components)`` with global
+            DOF indices (``-1`` where a field is inactive on a node).
+        field_slices: Global contiguous ``slice`` for each field in the monolithic vector.
+    """
+
+    def __init__(self, geometry: Geometry, fields: Sequence[Field]) -> None:
+        """Allocate contiguous field-blocked global DOF indices across active domain nodes."""
+        self.geometry = geometry
+        self.fields: Dict[str, Field] = {}
+        self.node_dofs: Dict[str, NDArray[np.int64]] = {}
+        self.field_slices: Dict[str, slice] = {}
+
+        topo_dim = geometry.topological_dim
+        cursor = 0
+
+        for fld in fields:
+            if fld.name in self.fields:
+                raise ValueError(f"Duplicate field name '{fld.name}'.")
+            self.fields[fld.name] = fld
+
+            if fld.domains is None:
+                chunks = [
+                    blk.connectivity.ravel()
+                    for _idx, blk in geometry.get_blocks_by_dim(topo_dim)
+                ]
+                active_nodes = np.unique(np.concatenate(chunks)) if chunks else np.empty(0, dtype=np.int64)
+            else:
+                active_nodes = geometry.get_nodes_by_tags(fld.domains, ref_dim=topo_dim)
+
+            dof_table = np.full((geometry.n_nodes, fld.n_components), -1, dtype=np.int64)
+            n_active = active_nodes.size
+            n_field_dofs = n_active * fld.n_components
+            if n_active > 0:
+                dof_ids = np.arange(cursor, cursor + n_field_dofs, dtype=np.int64).reshape(
+                    n_active, fld.n_components
+                )
+                dof_table[active_nodes, :] = dof_ids
+
+            self.node_dofs[fld.name] = dof_table
+            self.field_slices[fld.name] = slice(cursor, cursor + n_field_dofs)
+            cursor += n_field_dofs
+
+        self.n_dofs: int = cursor
+
+    def element_dofs(self, field_name: str, connectivity: NDArray[np.int64]) -> NDArray[np.int64]:
+        """Return global DOF indices of shape ``(n_elem, n_nodes * n_comp)`` for one field."""
+        table = self.node_dofs[field_name]
+        edofs = table[connectivity]  # (n_elem, n_nodes, n_comp)
+        if np.any(edofs < 0):
+            raise ValueError(
+                f"Element batch references nodes where field '{field_name}' is inactive."
+            )
+        return edofs.reshape(connectivity.shape[0], -1)
+
+    def element_dofs_for_fields(
+        self, field_names: Sequence[str], connectivity: NDArray[np.int64]
+    ) -> NDArray[np.int64]:
+        """Concatenate element DOFs across multiple fields in field-blocked local order."""
+        if len(field_names) == 1:
+            return self.element_dofs(field_names[0], connectivity)
+        return np.hstack([self.element_dofs(fname, connectivity) for fname in field_names])
+
+    def extract_field(
+        self,
+        global_vec: NDArray[np.float64],
+        field_name: str,
+        fill_inactive: float = 0.0,
+    ) -> NDArray[np.float64]:
+        """Extract nodal values for ``field_name`` from a global monolithic vector.
+
+        Returns shape ``(n_nodes,)`` for scalar fields or ``(n_nodes, n_comp)`` for vector fields.
+        """
+        fld = self.fields[field_name]
+        table = self.node_dofs[field_name]
+        out = np.full((self.geometry.n_nodes, fld.n_components), fill_inactive, dtype=np.float64)
+        mask = table >= 0
+        out[mask] = global_vec[table[mask]]
+        if fld.n_components == 1:
+            return out[:, 0]
+        return out
+
+    def insert_field(
+        self,
+        global_vec: NDArray[np.float64],
+        field_name: str,
+        nodal_values: NDArray[np.float64],
+    ) -> None:
+        """Write nodal values for ``field_name`` into ``global_vec`` in-place."""
+        fld = self.fields[field_name]
+        table = self.node_dofs[field_name]
+        arr = np.asarray(nodal_values, dtype=np.float64)
+        if fld.n_components == 1 and arr.ndim == 1:
+            arr = arr[:, None]
+        mask = table >= 0
+        global_vec[table[mask]] = arr[mask]
+
+    def collect_dirichlet(
+        self,
+        bcs: Sequence[DirichletBC],
+        time: float = 0.0,
+    ) -> Tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.int64]]:
+        """Evaluate Dirichlet BCs and partition global DOFs into constrained and free sets.
+
+        Later entries in ``bcs`` override earlier ones if DOFs overlap.
+
+        Returns:
+            ``(dirichlet_dofs, dirichlet_values, free_dofs)`` where ``dirichlet_dofs``
+            and ``free_dofs`` are sorted 1D integer arrays.
+        """
+        dof_to_val: Dict[int, float] = {}
+        bdim = max(0, self.geometry.topological_dim - 1)
+
+        for bc in bcs:
+            if bc.field_name not in self.fields:
+                raise KeyError(f"DirichletBC references unknown field '{bc.field_name}'.")
+            fld = self.fields[bc.field_name]
+            comps = bc.components if bc.components is not None else tuple(range(fld.n_components))
+            for c in comps:
+                if c < 0 or c >= fld.n_components:
+                    raise ValueError(
+                        f"Component {c} out of range for field '{fld.name}' (n_components={fld.n_components})."
+                    )
+
+            nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=bdim)
+            if nodes.size == 0:
+                # Also check if boundary elements exist at lower dim (e.g. 0D or mixed)
+                nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=None)
+            if nodes.size == 0:
+                continue
+
+            table = self.node_dofs[bc.field_name]
+            coords = self.geometry.coords[nodes]
+
+            if callable(bc.value):
+                raw = np.asarray(bc.value(coords, time), dtype=np.float64)
+            else:
+                raw = np.asarray(bc.value, dtype=np.float64)
+
+            if raw.ndim == 0:
+                vals = np.full((nodes.size, len(comps)), float(raw), dtype=np.float64)
+            elif raw.ndim == 1:
+                if raw.shape[0] == nodes.size and len(comps) == 1:
+                    vals = raw[:, None]
+                elif raw.shape[0] == len(comps):
+                    vals = np.broadcast_to(raw[None, :], (nodes.size, len(comps))).copy()
+                elif raw.shape[0] == fld.n_components:
+                    vals = np.broadcast_to(raw[list(comps)][None, :], (nodes.size, len(comps))).copy()
+                else:
+                    raise ValueError(f"Incompatible DirichletBC value shape {raw.shape}.")
+            elif raw.ndim == 2:
+                if raw.shape == (nodes.size, len(comps)):
+                    vals = raw
+                elif raw.shape == (nodes.size, fld.n_components):
+                    vals = raw[:, list(comps)]
+                else:
+                    raise ValueError(f"Incompatible DirichletBC value shape {raw.shape}.")
+            else:
+                raise ValueError(f"Incompatible DirichletBC value ndim={raw.ndim}.")
+
+            for i_node, node_id in enumerate(nodes):
+                for j_comp, comp_idx in enumerate(comps):
+                    gdof = int(table[node_id, comp_idx])
+                    if gdof >= 0:
+                        dof_to_val[gdof] = float(vals[i_node, j_comp])
+
+        if not dof_to_val:
+            free = np.arange(self.n_dofs, dtype=np.int64)
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64), free
+
+        d_dofs = np.array(sorted(dof_to_val.keys()), dtype=np.int64)
+        d_vals = np.array([dof_to_val[int(d)] for d in d_dofs], dtype=np.float64)
+        is_fixed = np.zeros(self.n_dofs, dtype=np.bool_)
+        is_fixed[d_dofs] = True
+        free_dofs = np.flatnonzero(~is_fixed).astype(np.int64)
+        return d_dofs, d_vals, free_dofs

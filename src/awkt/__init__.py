@@ -1,0 +1,74 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""AWKT: Modular Numba-accelerated multiphysics finite element solver."""
+
+from awkt.assembly import Assembler
+from awkt.dof import DirichletBC, DOFManager, Field
+from awkt.io import read_gmsh, write_pvd, write_vtu
+from awkt.materials import Material, MaterialDB
+from awkt.mesh import ElementBlock, Geometry, get_quadrature, get_reference_element
+from awkt.solvers import (
+    EigenSolver,
+    LinearBackend,
+    LinearStaticSolver,
+    NewtonRaphsonSolver,
+    PETScBackend,
+    SciPyBackend,
+    TransientSolver,
+)
+from awkt.weak_forms import (
+    ConvectionDiffusionForm,
+    DiffusionForm,
+    ElementEvalContext,
+    LinearElasticityForm,
+    NeumannFluxForm,
+    RobinBCForm,
+    ThermoElasticityForm,
+    WeakForm,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "Assembler",
+    "ConvectionDiffusionForm",
+    "DOFManager",
+    "DiffusionForm",
+    "DirichletBC",
+    "EigenSolver",
+    "ElementBlock",
+    "ElementEvalContext",
+    "Field",
+    "Geometry",
+    "LinearBackend",
+    "LinearElasticityForm",
+    "LinearStaticSolver",
+    "Material",
+    "MaterialDB",
+    "NeumannFluxForm",
+    "NewtonRaphsonSolver",
+    "PETScBackend",
+    "RobinBCForm",
+    "SciPyBackend",
+    "ThermoElasticityForm",
+    "TransientSolver",
+    "WeakForm",
+    "__version__",
+    "get_quadrature",
+    "get_reference_element",
+    "read_gmsh",
+    "write_pvd",
+    "write_vtu",
+]

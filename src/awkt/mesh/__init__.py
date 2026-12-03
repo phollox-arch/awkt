@@ -1,0 +1,41 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Mesh, element, and quadrature subpackage."""
+
+from awkt.mesh.geometry import ElementBlock, Geometry, TagIdentifier
+from awkt.mesh.quadrature import (
+    QuadratureRule,
+    gauss_legendre_1d,
+    gauss_lobatto_1d,
+    get_quadrature,
+)
+from awkt.mesh.reference_elements import (
+    ReferenceElement,
+    get_reference_element,
+    register_reference_element,
+)
+
+__all__ = [
+    "ElementBlock",
+    "Geometry",
+    "QuadratureRule",
+    "ReferenceElement",
+    "TagIdentifier",
+    "gauss_legendre_1d",
+    "gauss_lobatto_1d",
+    "get_quadrature",
+    "get_reference_element",
+    "register_reference_element",
+]
