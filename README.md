@@ -16,3 +16,9 @@ chmod +x scripts/setup_venv.sh
 source .venv/bin/activate
 pytest
 ```
+
+## Why "AWKT"?
+
+**AWKT** is a phonetic, technical way to say *Aguacate*—Spanish for avocado—because avocados are good for everyone.
+
+As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its Numba-accelerated kernels and weak-form-driven multiphysics architecture.
