@@ -68,12 +68,62 @@ class ElementEvalContext:
     time: float = 0.0
 
 
+@dataclass
+class FacetEvalContext:
+    """Vectorized quadrature data for a batch of interior or domain-boundary facets.
+
+    Attributes:
+        n_facets: Number of facets in the batch.
+        n_qp: Number of quadrature points per facet.
+        spatial_dim: Ambient spatial dimension (1, 2, or 3).
+        is_interior: ``True`` for interior ``L | R`` facets, ``False`` for boundary facets.
+        n_nodes_L: Number of nodes on the ``L`` adjacent volume element.
+        n_nodes_R: Number of nodes on the ``R`` adjacent volume element (0 on boundary).
+        n_dofs_L: Total local DOFs contributed by ``L`` across ``WeakForm.fields``.
+        n_dofs_R: Total local DOFs contributed by ``R`` across ``WeakForm.fields`` (0 on boundary).
+        N_L: Shape functions of ``L`` evaluated at facet quadrature points, ``(n_facets, n_qp, n_nodes_L)``.
+        N_R: Shape functions of ``R`` evaluated at facet quadrature points, ``(n_facets, n_qp, n_nodes_R)`` or ``None``.
+        jxw: Facet measure times quadrature weight ``|J_f| * w_q``, shape ``(n_facets, n_qp)``.
+        coords: Physical coordinates of facet quadrature points, ``(n_facets, n_qp, spatial_dim)``.
+        normals: Unit normal pointing outward from ``L`` (from ``L`` to ``R`` on interior facets),
+            shape ``(n_facets, n_qp, spatial_dim)``.
+        field_values_L: Traces of fields from ``L`` at facet quadrature points.
+        field_values_R: Traces of fields from ``R`` at facet quadrature points (empty on boundary).
+        field_dofs_L: Number of local ``L`` DOFs per field name.
+        field_dofs_R: Number of local ``R`` DOFs per field name.
+        material_L: Resolved ``Material`` on ``L``.
+        material_R: Resolved ``Material`` on ``R`` (or ``None`` on boundary).
+        time: Current simulation time.
+    """
+
+    n_facets: int
+    n_qp: int
+    spatial_dim: int
+    is_interior: bool
+    n_nodes_L: int
+    n_nodes_R: int
+    n_dofs_L: int
+    n_dofs_R: int
+    N_L: NDArray[np.float64]
+    N_R: Optional[NDArray[np.float64]]
+    jxw: NDArray[np.float64]
+    coords: NDArray[np.float64]
+    normals: NDArray[np.float64]
+    field_values_L: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    field_values_R: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    field_dofs_L: Dict[str, int] = field(default_factory=dict)
+    field_dofs_R: Dict[str, int] = field(default_factory=dict)
+    material_L: Material = field(default_factory=lambda: Material(name="__empty__"))
+    material_R: Optional[Material] = None
+    time: float = 0.0
+
+
 class WeakForm(ABC):
-    """Abstract base class for domain and boundary weak forms.
+    """Abstract base class for domain, boundary, and facet weak forms.
 
     Subclasses define the physics (residual, tangent Jacobian, and optional mass
-    matrix) for one or more coupled fields on specified physical domain or
-    boundary tags.
+    matrix) for one or more coupled fields on specified physical domain,
+    boundary, or interior-facet tags.
     """
 
     def __init__(
@@ -84,12 +134,25 @@ class WeakForm(ABC):
         is_boundary: bool = False,
         quadrature_order: Optional[int] = None,
         requires_material: bool = True,
+        is_interior_facet: bool = False,
+        is_boundary_facet: bool = False,
+        volume_domains: Optional[Sequence[TagIdentifier]] = None,
     ) -> None:
         """Store weak form metadata, active fields, target domains, and integration order."""
+        mode_count = int(bool(is_boundary)) + int(bool(is_interior_facet)) + int(bool(is_boundary_facet))
+        if mode_count > 1:
+            raise ValueError(
+                f"WeakForm '{name}' may specify at most one of is_boundary, is_interior_facet, is_boundary_facet."
+            )
         self.name = str(name)
         self.fields: Tuple[str, ...] = tuple(fields)
         self.domains: Tuple[TagIdentifier, ...] = tuple(domains)
         self.is_boundary = bool(is_boundary)
+        self.is_interior_facet = bool(is_interior_facet)
+        self.is_boundary_facet = bool(is_boundary_facet)
+        self.volume_domains: Optional[Tuple[TagIdentifier, ...]] = (
+            tuple(volume_domains) if volume_domains is not None else None
+        )
         self.quadrature_order = quadrature_order
         self.requires_material = bool(requires_material)
 

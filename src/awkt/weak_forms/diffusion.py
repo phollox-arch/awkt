@@ -162,11 +162,11 @@ class DiffusionForm(WeakForm):
 class ConvectionDiffusionForm(WeakForm):
     """Weak form for steady/transient convection-diffusion-reaction:
 
-        -div(k grad(u)) + b . grad(u) + c * u = Q
+        -div(k grad(u)) + v . grad(u) + c * u = Q
 
     Material properties queried from ``MaterialDB``:
         - ``k``: diffusivity (scalar or tensor).
-        - ``velocity`` (or ``b``): advection velocity vector ``(d,)``, default 0.
+        - ``v`` (or ``velocity``): advection velocity vector ``(d,)``, default 0.
         - ``reaction`` (or ``c``): linear reaction coefficient, default 0.
         - ``Q``: volumetric source, default 0.
         - ``rho``, ``cp``: mass/capacity coefficients, default 1.0.
@@ -191,15 +191,19 @@ class ConvectionDiffusionForm(WeakForm):
         self.field_name = field_name
 
     def _velocity(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Evaluate advection velocity vector from ``'velocity'`` or ``'b'``."""
-        if ctx.material.has("velocity"):
-            return ctx.material.evaluate(
-                "velocity", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
-            )
-        if ctx.material.has("b"):
-            return ctx.material.evaluate(
-                "b", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
-            )
+        """Evaluate advection velocity vector from ``'v'`` or ``'velocity'``."""
+        for key in ("v", "velocity"):
+            if ctx.material.has(key):
+                raw = ctx.material.properties[key]
+                if not callable(raw):
+                    arr = np.asarray(raw, dtype=np.float64)
+                    if arr.shape == (ctx.spatial_dim,):
+                        return np.broadcast_to(
+                            arr[None, None, :], (ctx.n_elem, ctx.n_qp, ctx.spatial_dim)
+                        ).copy()
+                return ctx.material.evaluate(
+                    key, n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+                )
         return np.zeros((ctx.n_elem, ctx.n_qp, ctx.spatial_dim), dtype=np.float64)
 
     def _reaction(self, ctx: ElementEvalContext) -> NDArray[np.float64]:

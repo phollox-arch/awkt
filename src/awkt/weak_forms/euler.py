@@ -1,0 +1,278 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Steady incompressible Euler weak form for nonlinear velocity-pressure flow."""
+
+from __future__ import annotations
+
+from typing import Optional, Sequence, Tuple
+import numpy as np
+from numpy.typing import NDArray
+
+from awkt.mesh.geometry import TagIdentifier
+from awkt.weak_forms.base import ElementEvalContext, WeakForm
+
+
+class IncompressibleEulerForm(WeakForm):
+    """Monolithic steady incompressible Euler weak form on ``(vel_field, pres_field)``.
+
+    Solves the steady inviscid incompressible momentum and continuity equations:
+
+        rho * (v . grad) v + grad(p) = f
+        div(v) = 0
+
+    using equal-order interpolation with optional SUPG (streamline upwind),
+    PSPG (pressure-stabilized Petrov-Galerkin), and LSIC (grad-div) stabilization,
+    and provides the exact analytical Newton tangent matrix.
+
+    Material properties queried from ``MaterialDB``:
+        - ``rho`` (optional, default 1.0): fluid mass density.
+        - ``body_force`` or ``f`` (optional, default 0): volumetric force vector ``(d,)``.
+
+    Note:
+        Because the inviscid momentum linearization vanishes where ``v == 0``,
+        ``NewtonRaphsonSolver.solve`` should be seeded with a nonzero initial
+        velocity field ``u0`` in the interior.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        pres_field: str = "p",
+        domains: Sequence[TagIdentifier] = (),
+        name: str = "incompressible_euler",
+        stabilization: bool = True,
+        supg_scale: float = 1.0,
+        pspg_scale: float = 1.0,
+        lsic_scale: float = 0.5,
+        v_ref: float = 1e-3,
+        pressure_penalty: float = 0.0,
+        quadrature_order: Optional[int] = None,
+    ) -> None:
+        """Initialize steady incompressible Euler weak form with stabilization settings."""
+        super().__init__(
+            name=name,
+            fields=(vel_field, pres_field),
+            domains=domains,
+            is_boundary=False,
+            quadrature_order=quadrature_order,
+            requires_material=False,
+        )
+        self.vel_field = vel_field
+        self.pres_field = pres_field
+        self.stabilization = bool(stabilization)
+        self.supg_scale = float(supg_scale)
+        self.pspg_scale = float(pspg_scale)
+        self.lsic_scale = float(lsic_scale)
+        self.v_ref = float(v_ref)
+        self.pressure_penalty = float(pressure_penalty)
+
+    def _eval_rho_and_force(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Evaluate scalar density ``rho`` and body force vector ``f`` at quadrature points."""
+        rho = ctx.material.evaluate(
+            "rho",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+            default=1.0,
+        )
+        if ctx.material.has("body_force"):
+            bf = ctx.material.evaluate(
+                "body_force",
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+        elif ctx.material.has("f"):
+            bf = ctx.material.evaluate(
+                "f",
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+        else:
+            bf = np.zeros((ctx.n_elem, ctx.n_qp, ctx.spatial_dim), dtype=np.float64)
+        if bf.ndim == 2:
+            raise ValueError("Euler body_force / f must be a vector of length spatial_dim.")
+        return rho, bf
+
+    def _stabilization_params(
+        self,
+        ctx: ElementEvalContext,
+        v: NDArray[np.float64],
+    ) -> Tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+    ]:
+        """Compute ``(tau_supg, dtau_supg_dv, tau_pspg, dtau_pspg_dv, tau_lsic, dtau_lsic_dv)``."""
+        vol = np.sum(ctx.jxw, axis=1)  # (E,)
+        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]  # (E, 1)
+        v_sq = np.sum(v * v, axis=-1)  # (E, Q)
+        s = v_sq + self.v_ref * self.v_ref
+        v_reg = np.sqrt(s)
+
+        tau_base = 0.5 * h_e / v_reg  # (E, Q)
+        tau_supg = self.supg_scale * tau_base
+        tau_pspg = self.pspg_scale * tau_base
+        tau_lsic = self.lsic_scale * h_e * v_reg
+
+        # d(v_reg^{-1})/dv_j = -v_j / s^{3/2} = -(1/v_reg) * (v_j / s)
+        factor = -v / s[..., None]  # (E, Q, d)
+        dtau_supg = tau_supg[..., None] * factor
+        dtau_pspg = tau_pspg[..., None] * factor
+        dtau_lsic = -tau_lsic[..., None] * factor
+        return tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic
+
+    def _assemble_blocks(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble Euler element residual and optionally exact Newton tangent matrix."""
+        if ctx.grad_N is None:
+            raise ValueError("IncompressibleEulerForm requires volume gradients grad_N.")
+
+        E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_p = N
+        n_edof = n_v + n_p
+
+        v = ctx.field_values[self.vel_field]  # (E, Q, d)
+        grad_v = ctx.field_gradients[self.vel_field]  # (E, Q, d, d): dv_i/dx_j
+        p = ctx.field_values[self.pres_field]  # (E, Q)
+        grad_p = ctx.field_gradients[self.pres_field]  # (E, Q, d)
+
+        rho, bf = self._eval_rho_and_force(ctx)
+        conv = np.einsum("eqj,eqij->eqi", v, grad_v)  # (E, Q, d)
+        div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
+        r_m = rho[..., None] * conv + grad_p - bf
+
+        Re_v = np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, conv, ctx.jxw)
+        Re_v -= np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw)
+        Re_v -= np.einsum("eqai,eq,eq->eai", ctx.grad_N, p, ctx.jxw)
+
+        Re_p = np.einsum("qa,eq,eq->ea", ctx.N, div_v, ctx.jxw)
+        if self.pressure_penalty != 0.0:
+            Re_p += self.pressure_penalty * np.einsum("qa,eq,eq->ea", ctx.N, p, ctx.jxw)
+
+        K_vv = np.zeros((E, N, d, N, d), dtype=np.float64) if compute_jacobian else None
+        K_vp = np.zeros((E, N, d, N), dtype=np.float64) if compute_jacobian else None
+        K_pv = np.zeros((E, N, N, d), dtype=np.float64) if compute_jacobian else None
+        K_pp = np.zeros((E, N, N), dtype=np.float64) if compute_jacobian else None
+
+        v_dot_gN = np.einsum("eqk,eqbk->eqb", v, ctx.grad_N)
+        if compute_jacobian:
+            assert K_vv is not None and K_vp is not None and K_pv is not None and K_pp is not None
+            k_adv_diag = np.einsum("qa,eq,eqb,eq->eab", ctx.N, rho, v_dot_gN, ctx.jxw)
+            for i in range(d):
+                K_vv[:, :, i, :, i] += k_adv_diag
+            K_vv += np.einsum("qa,eq,eqij,qb,eq->eaibj", ctx.N, rho, grad_v, ctx.N, ctx.jxw)
+            K_vp -= np.einsum("eqai,qb,eq->eaib", ctx.grad_N, ctx.N, ctx.jxw)
+            K_pv += np.einsum("qa,eqbj,eq->eabj", ctx.N, ctx.grad_N, ctx.jxw)
+            if self.pressure_penalty != 0.0:
+                K_pp += self.pressure_penalty * np.einsum("qa,qb,eq->eab", ctx.N, ctx.N, ctx.jxw)
+
+        if self.stabilization:
+            tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic = self._stabilization_params(ctx, v)
+
+            if self.supg_scale != 0.0:
+                Re_v += np.einsum("eq,eqa,eqi,eq->eai", tau_supg, v_dot_gN, r_m, ctx.jxw)
+                if compute_jacobian:
+                    assert K_vv is not None and K_vp is not None
+                    K_vv += np.einsum(
+                        "eqj,qb,eqa,eqi,eq->eaibj", dtau_supg, ctx.N, v_dot_gN, r_m, ctx.jxw
+                    )
+                    K_vv += np.einsum(
+                        "eq,eqaj,qb,eqi,eq->eaibj", tau_supg, ctx.grad_N, ctx.N, r_m, ctx.jxw
+                    )
+                    k_supg_diag = np.einsum(
+                        "eq,eq,eqa,eqb,eq->eab", tau_supg, rho, v_dot_gN, v_dot_gN, ctx.jxw
+                    )
+                    for i in range(d):
+                        K_vv[:, :, i, :, i] += k_supg_diag
+                    K_vv += np.einsum(
+                        "eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, grad_v, ctx.N, ctx.jxw
+                    )
+                    K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, ctx.grad_N, ctx.jxw)
+
+            if self.pspg_scale != 0.0:
+                inv_rho = 1.0 / rho
+                gN_dot_rm = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m)
+                Re_p += np.einsum("eq,eq,eqa,eq->ea", tau_pspg, inv_rho, gN_dot_rm, ctx.jxw)
+                if compute_jacobian:
+                    assert K_pv is not None and K_pp is not None
+                    K_pv += np.einsum(
+                        "eqj,eq,qb,eqa,eq->eabj", dtau_pspg, inv_rho, ctx.N, gN_dot_rm, ctx.jxw
+                    )
+                    K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, ctx.grad_N, v_dot_gN, ctx.jxw)
+                    gN_gradv = np.einsum("eqai,eqij->eqaj", ctx.grad_N, grad_v)
+                    K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
+                    K_pp += np.einsum(
+                        "eq,eq,eqai,eqbi,eq->eab", tau_pspg, inv_rho, ctx.grad_N, ctx.grad_N, ctx.jxw
+                    )
+
+            if self.lsic_scale != 0.0:
+                Re_v += np.einsum("eq,eqai,eq,eq->eai", tau_lsic, ctx.grad_N, div_v, ctx.jxw)
+                if compute_jacobian:
+                    assert K_vv is not None
+                    K_vv += np.einsum(
+                        "eqj,qb,eqai,eq,eq->eaibj", dtau_lsic, ctx.N, ctx.grad_N, div_v, ctx.jxw
+                    )
+                    K_vv += np.einsum(
+                        "eq,eqai,eqbj,eq->eaibj", tau_lsic, ctx.grad_N, ctx.grad_N, ctx.jxw
+                    )
+
+        Re = np.empty((E, n_edof), dtype=np.float64)
+        Re[:, :n_v] = Re_v.reshape(E, n_v)
+        Re[:, n_v:] = Re_p
+
+        if not compute_jacobian:
+            return None, Re
+
+        assert K_vv is not None and K_vp is not None and K_pv is not None and K_pp is not None
+        Ke = np.empty((E, n_edof, n_edof), dtype=np.float64)
+        Ke[:, :n_v, :n_v] = K_vv.reshape(E, n_v, n_v)
+        Ke[:, :n_v, n_v:] = K_vp.reshape(E, n_v, n_p)
+        Ke[:, n_v:, :n_v] = K_pv.reshape(E, n_p, n_v)
+        Ke[:, n_v:, n_v:] = K_pp
+        return Ke, Re
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Compute exact Newton tangent ``Ke`` and residual ``Re`` simultaneously."""
+        Ke, Re = self._assemble_blocks(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute steady incompressible Euler element residual ``[R_v, R_p]``."""
+        _, Re = self._assemble_blocks(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute exact Newton tangent matrix for steady incompressible Euler."""
+        Ke, _ = self._assemble_blocks(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke

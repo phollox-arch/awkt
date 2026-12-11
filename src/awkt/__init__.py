@@ -15,7 +15,13 @@
 """AWKT: Modular Numba-accelerated multiphysics finite element solver."""
 
 from awkt.assembly import Assembler
-from awkt.dof import DirichletBC, DOFManager, Field
+from awkt.dof import (
+    DirichletBC,
+    DOFManager,
+    Field,
+    flat_to_tensor,
+    tensor_to_flat,
+)
 from awkt.io import read_gmsh, write_pvd, write_vtu
 from awkt.materials import Material, MaterialDB
 from awkt.mesh import ElementBlock, Geometry, get_quadrature, get_reference_element
@@ -32,11 +38,17 @@ from awkt.weak_forms import (
     ConvectionDiffusionForm,
     DiffusionForm,
     ElementEvalContext,
+    FacetEvalContext,
+    IncompressibleEulerForm,
     LinearElasticityForm,
     NeumannFluxForm,
     RobinBCForm,
+    TensorBoundaryFluxForm,
+    TensorTransportVolumeForm,
+    TensorUpwindInterfaceForm,
     ThermoElasticityForm,
     WeakForm,
+    create_tensor_transport_forms,
 )
 
 __version__ = "0.1.0"
@@ -50,8 +62,10 @@ __all__ = [
     "EigenSolver",
     "ElementBlock",
     "ElementEvalContext",
+    "FacetEvalContext",
     "Field",
     "Geometry",
+    "IncompressibleEulerForm",
     "LinearBackend",
     "LinearElasticityForm",
     "LinearStaticSolver",
@@ -62,13 +76,19 @@ __all__ = [
     "PETScBackend",
     "RobinBCForm",
     "SciPyBackend",
+    "TensorBoundaryFluxForm",
+    "TensorTransportVolumeForm",
+    "TensorUpwindInterfaceForm",
     "ThermoElasticityForm",
     "TransientSolver",
     "WeakForm",
     "__version__",
+    "create_tensor_transport_forms",
+    "flat_to_tensor",
     "get_quadrature",
     "get_reference_element",
     "read_gmsh",
+    "tensor_to_flat",
     "write_pvd",
     "write_vtu",
 ]

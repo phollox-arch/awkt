@@ -14,18 +14,31 @@
 
 """Weak forms subpackage (domain physics and boundary conditions)."""
 
-from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.base import ElementEvalContext, FacetEvalContext, WeakForm
 from awkt.weak_forms.boundary import NeumannFluxForm, RobinBCForm
 from awkt.weak_forms.diffusion import ConvectionDiffusionForm, DiffusionForm
 from awkt.weak_forms.elasticity import LinearElasticityForm, ThermoElasticityForm
+from awkt.weak_forms.euler import IncompressibleEulerForm
+from awkt.weak_forms.tensor_transport import (
+    TensorBoundaryFluxForm,
+    TensorTransportVolumeForm,
+    TensorUpwindInterfaceForm,
+    create_tensor_transport_forms,
+)
 
 __all__ = [
     "ConvectionDiffusionForm",
     "DiffusionForm",
     "ElementEvalContext",
+    "FacetEvalContext",
+    "IncompressibleEulerForm",
     "LinearElasticityForm",
     "NeumannFluxForm",
     "RobinBCForm",
+    "TensorBoundaryFluxForm",
+    "TensorTransportVolumeForm",
+    "TensorUpwindInterfaceForm",
     "ThermoElasticityForm",
     "WeakForm",
+    "create_tensor_transport_forms",
 ]

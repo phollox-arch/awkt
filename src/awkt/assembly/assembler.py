@@ -38,10 +38,15 @@ from awkt.assembly.sparsity import (
 from awkt.dof.dof_manager import DOFManager
 from awkt.dof.fields import DirichletBC
 from awkt.materials.material_db import Material, MaterialDB
+from awkt.mesh.facets import (
+    FacetBatchData,
+    extract_boundary_facets,
+    extract_interior_facets,
+)
 from awkt.mesh.geometry import Geometry
 from awkt.mesh.quadrature import get_quadrature
 from awkt.mesh.reference_elements import get_reference_element
-from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.base import ElementEvalContext, FacetEvalContext, WeakForm
 
 
 @dataclass
@@ -49,6 +54,8 @@ class _AssemblyBatch:
     """Precomputed kinematics, DOF mapping, CSR slots, and colors for one (weak_form, block, tag)."""
 
     weak_form: WeakForm
+    blk_idx: int
+    elem_ids: NDArray[np.int64]
     connectivity: NDArray[np.int64]
     elem_dofs: NDArray[np.int64]
     elem_to_csr: NDArray[np.int64]
@@ -63,11 +70,31 @@ class _AssemblyBatch:
     ref_dim: int
 
 
+@dataclass
+class _FacetBatch:
+    """Precomputed facet kinematics, L/R traces, DOF mapping, CSR slots, and colors."""
+
+    weak_form: WeakForm
+    facet_data: FacetBatchData
+    conn_L: NDArray[np.int64]
+    conn_R: Optional[NDArray[np.int64]]
+    elem_dofs: NDArray[np.int64]
+    elem_to_csr: NDArray[np.int64]
+    color_offsets: NDArray[np.int64]
+    color_elems: NDArray[np.int64]
+    material_L: Material
+    material_R: Optional[Material]
+    n_dofs_L: int
+    n_dofs_R: int
+    field_dofs_L: Dict[str, int]
+    field_dofs_R: Dict[str, int]
+
+
 class Assembler:
     """Assembles global stiffness/Jacobian, mass, and residual arrays across weak forms.
 
-    Precomputes isoparametric element kinematics, CSR sparsity patterns, CSR slot
-    mappings, and race-free element colorings once at initialization, then
+    Precomputes isoparametric element and facet kinematics, CSR sparsity patterns,
+    CSR slot mappings, and race-free element colorings once at initialization, then
     executes parallel Numba scatter kernels during linear, nonlinear, and
     transient solves.
     """
@@ -79,17 +106,90 @@ class Assembler:
         material_db: MaterialDB,
         weak_forms: Sequence[WeakForm],
     ) -> None:
-        """Precompute element kinematics, CSR sparsity, CSR slot maps, and element colorings."""
+        """Precompute element/facet kinematics, CSR sparsity, CSR slot maps, and colorings."""
         self.geometry = geometry
         self.dof_manager = dof_manager
         self.material_db = material_db
         self.weak_forms: Tuple[WeakForm, ...] = tuple(weak_forms)
         self._batches: List[_AssemblyBatch] = []
+        self._facet_batches: List[_FacetBatch] = []
 
         topo_dim = geometry.topological_dim
         pending = []
+        pending_facets = []
 
         for wf in self.weak_forms:
+            if wf.is_interior_facet or wf.is_boundary_facet:
+                if wf.is_interior_facet:
+                    fbatches = extract_interior_facets(
+                        geometry, wf.domains, quadrature_order=wf.quadrature_order
+                    )
+                else:
+                    fbatches = extract_boundary_facets(
+                        geometry,
+                        wf.domains,
+                        volume_domains=wf.volume_domains,
+                        quadrature_order=wf.quadrature_order,
+                    )
+
+                for fb in fbatches:
+                    blk_L = geometry.blocks[fb.blk_L]
+                    conn_L = np.ascontiguousarray(blk_L.connectivity[fb.elem_ids_L], dtype=np.int64)
+                    edofs_L_parts = []
+                    field_dofs_L: Dict[str, int] = {}
+                    for fname in wf.fields:
+                        part = dof_manager.element_dofs(
+                            fname, conn_L, blk_idx=fb.blk_L, elem_ids=fb.elem_ids_L
+                        )
+                        field_dofs_L[fname] = int(part.shape[1])
+                        edofs_L_parts.append(part)
+                    edofs_L = edofs_L_parts[0] if len(edofs_L_parts) == 1 else np.hstack(edofs_L_parts)
+                    n_dofs_L = int(edofs_L.shape[1])
+
+                    mat_L = self._resolve_material(wf, fb.tag_L)
+
+                    conn_R: Optional[NDArray[np.int64]] = None
+                    mat_R: Optional[Material] = None
+                    field_dofs_R: Dict[str, int] = {}
+                    n_dofs_R = 0
+                    if fb.is_interior:
+                        assert fb.blk_R is not None and fb.elem_ids_R is not None and fb.tag_R is not None
+                        blk_R = geometry.blocks[fb.blk_R]
+                        conn_R = np.ascontiguousarray(blk_R.connectivity[fb.elem_ids_R], dtype=np.int64)
+                        edofs_R_parts = []
+                        for fname in wf.fields:
+                            part_R = dof_manager.element_dofs(
+                                fname, conn_R, blk_idx=fb.blk_R, elem_ids=fb.elem_ids_R
+                            )
+                            field_dofs_R[fname] = int(part_R.shape[1])
+                            edofs_R_parts.append(part_R)
+                        edofs_R = edofs_R_parts[0] if len(edofs_R_parts) == 1 else np.hstack(edofs_R_parts)
+                        n_dofs_R = int(edofs_R.shape[1])
+                        edofs = np.ascontiguousarray(np.hstack((edofs_L, edofs_R)), dtype=np.int64)
+                        mat_R = self._resolve_material(wf, fb.tag_R)
+                    else:
+                        edofs = np.ascontiguousarray(edofs_L, dtype=np.int64)
+
+                    color_offsets, color_elems = greedy_element_coloring(edofs, dof_manager.n_dofs)
+                    pending_facets.append(
+                        (
+                            wf,
+                            fb,
+                            conn_L,
+                            conn_R,
+                            edofs,
+                            color_offsets,
+                            color_elems,
+                            mat_L,
+                            mat_R,
+                            n_dofs_L,
+                            n_dofs_R,
+                            field_dofs_L,
+                            field_dofs_R,
+                        )
+                    )
+                continue
+
             target_dim = max(0, topo_dim - 1) if wf.is_boundary else topo_dim
             matches = geometry.get_element_indices(wf.domains, ref_dim=target_dim)
             if not matches and wf.is_boundary:
@@ -107,19 +207,16 @@ class Assembler:
 
                 for tag_id in unique_tags:
                     sub_mask = tags_subset == tag_id
-                    sub_elem_ids = elem_ids[sub_mask]
+                    sub_elem_ids = np.ascontiguousarray(elem_ids[sub_mask], dtype=np.int64)
                     conn = np.ascontiguousarray(blk.connectivity[sub_elem_ids], dtype=np.int64)
                     edofs = np.ascontiguousarray(
-                        dof_manager.element_dofs_for_fields(wf.fields, conn), dtype=np.int64
+                        dof_manager.element_dofs_for_fields(
+                            wf.fields, conn, blk_idx=blk_idx, elem_ids=sub_elem_ids
+                        ),
+                        dtype=np.int64,
                     )
 
-                    if wf.requires_material:
-                        mat = material_db.resolve(int(tag_id), wf, geometry=geometry)
-                    else:
-                        try:
-                            mat = material_db.resolve(int(tag_id), wf, geometry=geometry)
-                        except KeyError:
-                            mat = Material(name="__inline__")
+                    mat = self._resolve_material(wf, int(tag_id))
 
                     ref_elem = get_reference_element(blk.cell_type)
                     q_order = wf.quadrature_order if wf.quadrature_order is not None else ref_elem.default_quadrature_order
@@ -147,18 +244,49 @@ class Assembler:
 
                     color_offsets, color_elems = greedy_element_coloring(edofs, dof_manager.n_dofs)
                     pending.append(
-                        (wf, conn, edofs, color_offsets, color_elems, mat, N_ref, grad_N, jxw, qp_coords, normals, ref_elem.ref_dim)
+                        (
+                            wf,
+                            blk_idx,
+                            sub_elem_ids,
+                            conn,
+                            edofs,
+                            color_offsets,
+                            color_elems,
+                            mat,
+                            N_ref,
+                            grad_N,
+                            jxw,
+                            qp_coords,
+                            normals,
+                            ref_elem.ref_dim,
+                        )
                     )
 
-        self.pattern: CSRSparsityPattern = build_csr_pattern(
-            dof_manager.n_dofs, [item[2] for item in pending]
-        )
+        all_edofs = [item[4] for item in pending] + [item[4] for item in pending_facets]
+        self.pattern: CSRSparsityPattern = build_csr_pattern(dof_manager.n_dofs, all_edofs)
 
-        for (wf, conn, edofs, color_offsets, color_elems, mat, N_ref, grad_N, jxw, qp_coords, normals, ref_dim) in pending:
+        for (
+            wf,
+            blk_idx,
+            sub_elem_ids,
+            conn,
+            edofs,
+            color_offsets,
+            color_elems,
+            mat,
+            N_ref,
+            grad_N,
+            jxw,
+            qp_coords,
+            normals,
+            ref_dim,
+        ) in pending:
             slots = map_elem_to_csr_numba(edofs, self.pattern.indptr, self.pattern.indices)
             self._batches.append(
                 _AssemblyBatch(
                     weak_form=wf,
+                    blk_idx=blk_idx,
+                    elem_ids=sub_elem_ids,
                     connectivity=conn,
                     elem_dofs=edofs,
                     elem_to_csr=slots,
@@ -174,13 +302,57 @@ class Assembler:
                 )
             )
 
+        for (
+            wf,
+            fb,
+            conn_L,
+            conn_R,
+            edofs,
+            color_offsets,
+            color_elems,
+            mat_L,
+            mat_R,
+            n_dofs_L,
+            n_dofs_R,
+            field_dofs_L,
+            field_dofs_R,
+        ) in pending_facets:
+            slots = map_elem_to_csr_numba(edofs, self.pattern.indptr, self.pattern.indices)
+            self._facet_batches.append(
+                _FacetBatch(
+                    weak_form=wf,
+                    facet_data=fb,
+                    conn_L=conn_L,
+                    conn_R=conn_R,
+                    elem_dofs=edofs,
+                    elem_to_csr=slots,
+                    color_offsets=color_offsets,
+                    color_elems=color_elems,
+                    material_L=mat_L,
+                    material_R=mat_R,
+                    n_dofs_L=n_dofs_L,
+                    n_dofs_R=n_dofs_R,
+                    field_dofs_L=field_dofs_L,
+                    field_dofs_R=field_dofs_R,
+                )
+            )
+
+    def _resolve_material(self, wf: WeakForm, tag_id: int) -> Material:
+        """Resolve material for ``(tag_id, wf)``, falling back if ``requires_material=False``."""
+        if wf.requires_material:
+            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry)
+        try:
+            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry)
+        except KeyError:
+            return Material(name="__inline__")
+
     def _build_context(
         self,
         batch: _AssemblyBatch,
         u: Optional[NDArray[np.float64]],
         time: float,
     ) -> ElementEvalContext:
-        """Interpolate current nodal fields and gradients to quadrature points for ``batch``."""
+        """Interpolate current nodal/element fields and gradients to quadrature points for ``batch``."""
         n_elem = batch.connectivity.shape[0]
         n_qp, n_nodes = batch.N_ref.shape
         dim = self.geometry.spatial_dim
@@ -193,18 +365,34 @@ class Assembler:
 
         for fname in batch.weak_form.fields:
             fld = self.dof_manager.fields[fname]
-            table = self.dof_manager.node_dofs[fname]
-            node_dofs = table[batch.connectivity]  # (E, N, C)
-            u_elem = u[node_dofs]  # (E, N, C)
-            if fld.n_components == 1:
-                u_s = u_elem[:, :, 0]
-                field_values[fname] = np.einsum("qa,ea->eq", batch.N_ref, u_s)
-                if batch.grad_N is not None:
-                    field_gradients[fname] = np.einsum("eqad,ea->eqd", batch.grad_N, u_s)
+            if fld.location == "nodal":
+                table = self.dof_manager.node_dofs[fname]
+                node_dofs = table[batch.connectivity]  # (E, N, C)
+                u_elem = u[node_dofs]  # (E, N, C)
+                if fld.n_components == 1:
+                    u_s = u_elem[:, :, 0]
+                    field_values[fname] = np.einsum("qa,ea->eq", batch.N_ref, u_s)
+                    if batch.grad_N is not None:
+                        field_gradients[fname] = np.einsum("eqad,ea->eqd", batch.grad_N, u_s)
+                else:
+                    field_values[fname] = np.einsum("qa,eac->eqc", batch.N_ref, u_elem)
+                    if batch.grad_N is not None:
+                        field_gradients[fname] = np.einsum("eqad,eac->eqcd", batch.grad_N, u_elem)
             else:
-                field_values[fname] = np.einsum("qa,eac->eqc", batch.N_ref, u_elem)
-                if batch.grad_N is not None:
-                    field_gradients[fname] = np.einsum("eqad,eac->eqcd", batch.grad_N, u_elem)
+                edofs = self.dof_manager.elem_dofs[fname][batch.blk_idx][batch.elem_ids]  # (E, C)
+                u_elem = u[edofs]
+                if fld.n_components == 1:
+                    field_values[fname] = np.broadcast_to(u_elem[:, 0:1], (n_elem, n_qp)).copy()
+                    if batch.grad_N is not None:
+                        field_gradients[fname] = np.zeros((n_elem, n_qp, dim), dtype=np.float64)
+                else:
+                    field_values[fname] = np.broadcast_to(
+                        u_elem[:, None, :], (n_elem, n_qp, fld.n_components)
+                    ).copy()
+                    if batch.grad_N is not None:
+                        field_gradients[fname] = np.zeros(
+                            (n_elem, n_qp, fld.n_components, dim), dtype=np.float64
+                        )
 
         return ElementEvalContext(
             n_elem=n_elem,
@@ -223,6 +411,81 @@ class Assembler:
             time=time,
         )
 
+    def _eval_facet_field_trace(
+        self,
+        fname: str,
+        blk_idx: int,
+        elem_ids: NDArray[np.int64],
+        conn: NDArray[np.int64],
+        N_trace: NDArray[np.float64],
+        u: NDArray[np.float64],
+        n_facets: int,
+        n_qp: int,
+    ) -> NDArray[np.float64]:
+        """Evaluate nodal or element-wise field trace at facet quadrature points."""
+        fld = self.dof_manager.fields[fname]
+        if fld.location == "nodal":
+            node_dofs = self.dof_manager.node_dofs[fname][conn]  # (F, N, C)
+            u_elem = u[node_dofs]
+            if fld.n_components == 1:
+                return np.einsum("fqa,fa->fq", N_trace, u_elem[:, :, 0])
+            return np.einsum("fqa,fac->fqc", N_trace, u_elem)
+
+        edofs = self.dof_manager.elem_dofs[fname][blk_idx][elem_ids]  # (F, C)
+        u_elem = u[edofs]
+        if fld.n_components == 1:
+            return np.broadcast_to(u_elem[:, 0:1], (n_facets, n_qp)).copy()
+        return np.broadcast_to(u_elem[:, None, :], (n_facets, n_qp, fld.n_components)).copy()
+
+    def _build_facet_context(
+        self,
+        batch: _FacetBatch,
+        u: Optional[NDArray[np.float64]],
+        time: float,
+    ) -> FacetEvalContext:
+        """Interpolate L/R field traces to facet quadrature points for ``batch``."""
+        fb = batch.facet_data
+        n_facets, n_qp, n_nodes_L = fb.N_L.shape
+        n_nodes_R = fb.N_R.shape[2] if fb.N_R is not None else 0
+
+        if u is None:
+            u = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
+
+        vals_L: Dict[str, NDArray[np.float64]] = {}
+        vals_R: Dict[str, NDArray[np.float64]] = {}
+        for fname in batch.weak_form.fields:
+            vals_L[fname] = self._eval_facet_field_trace(
+                fname, fb.blk_L, fb.elem_ids_L, batch.conn_L, fb.N_L, u, n_facets, n_qp
+            )
+            if fb.is_interior:
+                assert fb.blk_R is not None and fb.elem_ids_R is not None and batch.conn_R is not None and fb.N_R is not None
+                vals_R[fname] = self._eval_facet_field_trace(
+                    fname, fb.blk_R, fb.elem_ids_R, batch.conn_R, fb.N_R, u, n_facets, n_qp
+                )
+
+        return FacetEvalContext(
+            n_facets=n_facets,
+            n_qp=n_qp,
+            spatial_dim=self.geometry.spatial_dim,
+            is_interior=fb.is_interior,
+            n_nodes_L=n_nodes_L,
+            n_nodes_R=n_nodes_R,
+            n_dofs_L=batch.n_dofs_L,
+            n_dofs_R=batch.n_dofs_R,
+            N_L=fb.N_L,
+            N_R=fb.N_R,
+            jxw=fb.jxw,
+            coords=fb.qp_coords,
+            normals=fb.normals,
+            field_values_L=vals_L,
+            field_values_R=vals_R,
+            field_dofs_L=batch.field_dofs_L,
+            field_dofs_R=batch.field_dofs_R,
+            material_L=batch.material_L,
+            material_R=batch.material_R,
+            time=time,
+        )
+
     def assemble_residual(
         self, u: Optional[NDArray[np.float64]] = None, time: float = 0.0
     ) -> NDArray[np.float64]:
@@ -233,6 +496,12 @@ class Assembler:
             Re = np.ascontiguousarray(batch.weak_form.compute_element_residual(ctx), dtype=np.float64)
             scatter_colored_vector_numba(
                 R, Re, batch.elem_dofs, batch.color_offsets, batch.color_elems
+            )
+        for fbatch in self._facet_batches:
+            fctx = self._build_facet_context(fbatch, u=u, time=time)
+            Re = np.ascontiguousarray(fbatch.weak_form.compute_element_residual(fctx), dtype=np.float64)
+            scatter_colored_vector_numba(
+                R, Re, fbatch.elem_dofs, fbatch.color_offsets, fbatch.color_elems
             )
         return R
 
@@ -246,6 +515,12 @@ class Assembler:
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
             scatter_colored_matrix_numba(
                 data, Ke, batch.elem_to_csr, batch.color_offsets, batch.color_elems
+            )
+        for fbatch in self._facet_batches:
+            fctx = self._build_facet_context(fbatch, u=u, time=time)
+            Ke = np.ascontiguousarray(fbatch.weak_form.compute_element_jacobian(fctx), dtype=np.float64)
+            scatter_colored_matrix_numba(
+                data, Ke, fbatch.elem_to_csr, fbatch.color_offsets, fbatch.color_elems
             )
         return self.pattern.make_csr_matrix(data)
 
@@ -269,6 +544,21 @@ class Assembler:
                 batch.elem_to_csr,
                 batch.color_offsets,
                 batch.color_elems,
+            )
+        for fbatch in self._facet_batches:
+            fctx = self._build_facet_context(fbatch, u=u, time=time)
+            Ke, Re = fbatch.weak_form.compute_element_system(fctx)
+            Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
+            Re_c = np.ascontiguousarray(Re, dtype=np.float64)
+            scatter_colored_system_numba(
+                data,
+                R,
+                Ke_c,
+                Re_c,
+                fbatch.elem_dofs,
+                fbatch.elem_to_csr,
+                fbatch.color_offsets,
+                fbatch.color_elems,
             )
         return self.pattern.make_csr_matrix(data), R
 

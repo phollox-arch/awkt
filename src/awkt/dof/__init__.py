@@ -15,11 +15,21 @@
 """Degrees-of-freedom management subpackage."""
 
 from awkt.dof.dof_manager import DOFManager
-from awkt.dof.fields import DirichletBC, DirichletValue, Field
+from awkt.dof.fields import (
+    DirichletBC,
+    DirichletValue,
+    Field,
+    FieldLocation,
+    flat_to_tensor,
+    tensor_to_flat,
+)
 
 __all__ = [
     "DOFManager",
     "DirichletBC",
     "DirichletValue",
     "Field",
+    "FieldLocation",
+    "flat_to_tensor",
+    "tensor_to_flat",
 ]

@@ -14,6 +14,12 @@
 
 """Mesh, element, and quadrature subpackage."""
 
+from awkt.mesh.facets import (
+    FacetBatchData,
+    extract_boundary_facets,
+    extract_interior_facets,
+    get_cell_facets,
+)
 from awkt.mesh.geometry import ElementBlock, Geometry, TagIdentifier
 from awkt.mesh.quadrature import (
     QuadratureRule,
@@ -29,12 +35,16 @@ from awkt.mesh.reference_elements import (
 
 __all__ = [
     "ElementBlock",
+    "FacetBatchData",
     "Geometry",
     "QuadratureRule",
     "ReferenceElement",
     "TagIdentifier",
+    "extract_boundary_facets",
+    "extract_interior_facets",
     "gauss_legendre_1d",
     "gauss_lobatto_1d",
+    "get_cell_facets",
     "get_quadrature",
     "get_reference_element",
     "register_reference_element",

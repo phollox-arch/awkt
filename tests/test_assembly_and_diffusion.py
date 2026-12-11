@@ -135,23 +135,25 @@ def test_nonlinear_diffusion_newton_raphson() -> None:
 
 
 def test_convection_diffusion_1d_in_2d() -> None:
-    """Verify -k u'' + b u' = 0 with u(0)=0, u(1)=1."""
-    k_val, b_val = 0.25, 1.0
+    """Verify -k u'' + v u' = 0 with u(0)=0, u(1)=1 using both 'v' and 'velocity' keys."""
+    k_val, v_val = 0.25, 1.0
     geom = make_unit_square_mesh(32, 2, cell_type="quad4")
-    mdb = MaterialDB()
-    mdb.define_material("fluid", k=k_val, velocity=np.array([b_val, 0.0]), reaction=0.0, Q=0.0)
-
-    wf = ConvectionDiffusionForm("u", domains=("domain",))
-    mdb.assign("domain", wf, "fluid")
-
-    dof_mgr = DOFManager(geom, [Field("u", 1)])
-    asm = Assembler(geom, dof_mgr, mdb, [wf])
-    bcs = [
-        DirichletBC("u", boundaries=("left",), value=0.0),
-        DirichletBC("u", boundaries=("right",), value=1.0),
-    ]
-    sol = LinearStaticSolver(asm).solve(bcs=bcs)
-    u_num = dof_mgr.extract_field(sol, "u")
-    pe = b_val / k_val
+    pe = v_val / k_val
     u_exact = (np.exp(pe * geom.coords[:, 0]) - 1.0) / (np.exp(pe) - 1.0)
-    np.testing.assert_allclose(u_num, u_exact, atol=1e-3)
+
+    for vel_key in ("v", "velocity"):
+        mdb = MaterialDB()
+        mdb.define_material("fluid", k=k_val, reaction=0.0, Q=0.0, **{vel_key: np.array([v_val, 0.0])})
+
+        wf = ConvectionDiffusionForm("u", domains=("domain",))
+        mdb.assign("domain", wf, "fluid")
+
+        dof_mgr = DOFManager(geom, [Field("u", 1)])
+        asm = Assembler(geom, dof_mgr, mdb, [wf])
+        bcs = [
+            DirichletBC("u", boundaries=("left",), value=0.0),
+            DirichletBC("u", boundaries=("right",), value=1.0),
+        ]
+        sol = LinearStaticSolver(asm).solve(bcs=bcs)
+        u_num = dof_mgr.extract_field(sol, "u")
+        np.testing.assert_allclose(u_num, u_exact, atol=1e-3)
