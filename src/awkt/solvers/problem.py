@@ -82,8 +82,9 @@ class NewtonRaphsonSolver:
         atol: float = 1e-10,
         line_search: bool = False,
         jacobian_rebuild_freq: int = 1,
+        verbose: bool = True,
     ) -> None:
-        """Configure Newton-Raphson tolerances, iteration limit, line search, and LU reuse."""
+        """Configure Newton-Raphson tolerances, iteration limit, line search, LU reuse, and logging."""
         if jacobian_rebuild_freq < 1:
             raise ValueError(f"jacobian_rebuild_freq must be >= 1, got {jacobian_rebuild_freq}.")
         self.assembler = assembler
@@ -93,6 +94,7 @@ class NewtonRaphsonSolver:
         self.atol = float(atol)
         self.line_search = bool(line_search)
         self.jacobian_rebuild_freq = int(jacobian_rebuild_freq)
+        self.verbose = bool(verbose)
         self.last_info: Optional[NewtonInfo] = None
 
     def solve(
@@ -100,6 +102,7 @@ class NewtonRaphsonSolver:
         bcs: Sequence[DirichletBC] = (),
         u0: Optional[NDArray[np.float64]] = None,
         time: float = 0.0,
+        callback: Optional[Callable[[int, float, NDArray[np.float64]], None]] = None,
     ) -> NDArray[np.float64]:
         """Run Newton-Raphson starting from ``u0`` until ``||R_F||`` converges."""
         n_dofs = self.assembler.dof_manager.n_dofs
@@ -131,8 +134,17 @@ class NewtonRaphsonSolver:
             norms.append(res_norm)
             if ref_norm is None:
                 ref_norm = max(res_norm, 1e-16)
+            rel_norm = res_norm / ref_norm
+
+            if callback is not None:
+                callback(it, res_norm, u)
 
             if res_norm <= self.atol or res_norm <= self.rtol * ref_norm:
+                if self.verbose:
+                    print(
+                        f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
+                        f"(rel = {rel_norm:.3e}) [converged]"
+                    )
                 self.last_info = NewtonInfo(
                     converged=True,
                     iterations=it,
@@ -167,13 +179,29 @@ class NewtonRaphsonSolver:
                         break
                     alpha *= 0.5
 
+            if self.verbose:
+                mode_tag = "J" if rebuild else "LU-reuse"
+                print(
+                    f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
+                    f"(rel = {rel_norm:.3e}) alpha={alpha:.3g} [{mode_tag}]"
+                )
+
             u[free_dofs] += alpha * du_free
 
         # Final check after last update
         R_final = self.assembler.assemble_residual(u=u, time=time)
         final_norm = float(np.linalg.norm(R_final[free_dofs]))
         norms.append(final_norm)
+        final_rel = final_norm / ref_norm if ref_norm is not None else final_norm
+        if callback is not None:
+            callback(self.max_iter, final_norm, u)
         converged = final_norm <= self.atol or (ref_norm is not None and final_norm <= self.rtol * ref_norm)
+        if self.verbose:
+            status = "converged" if converged else "FAILED"
+            print(
+                f"Newton iter {self.max_iter:3d}: ||R|| = {final_norm:.3e} "
+                f"(rel = {final_rel:.3e}) [{status}]"
+            )
         self.last_info = NewtonInfo(
             converged=converged,
             iterations=self.max_iter,
@@ -204,8 +232,9 @@ class TransientSolver:
         max_newton_iter: int = 20,
         rtol: float = 1e-8,
         atol: float = 1e-10,
+        verbose: bool = True,
     ) -> None:
-        """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson)."""
+        """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson) and logging."""
         if not (0.0 < theta <= 1.0):
             raise ValueError(f"theta must be in (0, 1], got {theta}.")
         self.assembler = assembler
@@ -215,6 +244,7 @@ class TransientSolver:
         self.max_newton_iter = int(max_newton_iter)
         self.rtol = float(rtol)
         self.atol = float(atol)
+        self.verbose = bool(verbose)
 
     def solve(
         self,
@@ -270,19 +300,24 @@ class TransientSolver:
                 )
                 u_free = self.backend.solve_linear(A_ff, rhs_eff)
                 u_next = self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
+                if self.verbose:
+                    print(f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g}")
             else:
                 u_next = u_curr.copy()
                 # Enforce Dirichlet values at t_new before Newton iterations so du_D = 0
                 if d_dofs.size > 0:
                     u_next[d_dofs] = d_vals
                 ref_norm: Optional[float] = None
-                for _it in range(self.max_newton_iter):
+                gnorm = 0.0
+                newton_iters = 0
+                for it in range(self.max_newton_iter):
                     J_new, R_new = self.assembler.assemble_system(u=u_next, time=t_new)
                     G = inv_dt * (M @ (u_next - u_curr)) + theta * R_new
                     if R_old is not None:
                         G += (1.0 - theta) * R_old
                     g_free = G[free_dofs]
                     gnorm = float(np.linalg.norm(g_free))
+                    newton_iters = it
                     if ref_norm is None:
                         ref_norm = max(gnorm, 1e-16)
                     if gnorm <= self.atol or gnorm <= self.rtol * ref_norm:
@@ -291,6 +326,11 @@ class TransientSolver:
                     J_ff = J_G[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J_G
                     du_free = self.backend.solve_linear(J_ff, -g_free)
                     u_next[free_dofs] += du_free
+                if self.verbose:
+                    print(
+                        f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g} | "
+                        f"Newton iters = {newton_iters}, ||G|| = {gnorm:.3e}"
+                    )
 
             u_curr = u_next
             times.append(float(t_new))

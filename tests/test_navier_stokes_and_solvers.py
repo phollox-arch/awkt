@@ -21,12 +21,14 @@ import numpy as np
 from awkt import (
     Assembler,
     DOFManager,
+    DiffusionForm,
     DirichletBC,
     Field,
     IncompressibleNavierStokesForm,
     MaterialDB,
     NewtonRaphsonSolver,
     SciPyBackend,
+    TransientSolver,
 )
 from tests.conftest import make_unit_cube_mesh, make_unit_square_mesh
 
@@ -162,3 +164,42 @@ def test_navier_stokes_kovasznay_flow_and_modified_newton_lu_reuse() -> None:
     sol_iter = iter_newton.solve(bcs=bcs)
     assert iter_newton.last_info is not None and iter_newton.last_info.converged
     np.testing.assert_allclose(sol_iter, sol_full, atol=1e-7)
+
+
+def test_solver_verbose_monitoring_and_callback(capsys) -> None:
+    """Verify NewtonRaphsonSolver and TransientSolver verbose flags and iteration callback."""
+    geom = make_unit_square_mesh(4, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    mdb.define_material("nl", k=lambda T: 1.0 + 0.5 * T, Q=0.0, rho=1.0, cp=1.0)
+    wf = DiffusionForm("T", domains=("domain",))
+    mdb.assign("domain", wf, "nl")
+
+    dof_mgr = DOFManager(geom, [Field("T", 1)])
+    asm = Assembler(geom, dof_mgr, mdb, [wf])
+    bcs = [
+        DirichletBC("T", boundaries=("left",), value=0.0),
+        DirichletBC("T", boundaries=("right",), value=1.0),
+    ]
+
+    # 1. Default verbose=True prints per-iteration residuals; callback receives each iteration
+    history: list[tuple[int, float]] = []
+    solver_v = NewtonRaphsonSolver(asm, rtol=1e-10, atol=1e-10)
+    solver_v.solve(bcs=bcs, callback=lambda it, res, _u: history.append((it, res)))
+    out_v = capsys.readouterr().out
+    assert "Newton iter" in out_v
+    assert "[converged]" in out_v
+    assert solver_v.last_info is not None
+    assert [res for _, res in history] == solver_v.last_info.residual_norms
+
+    # 2. Silent mode (verbose=False) suppresses console output
+    solver_q = NewtonRaphsonSolver(asm, rtol=1e-10, atol=1e-10, verbose=False)
+    solver_q.solve(bcs=bcs)
+    assert capsys.readouterr().out == ""
+
+    # 3. TransientSolver verbose=True vs verbose=False
+    u0 = np.zeros(dof_mgr.n_dofs, dtype=np.float64)
+    TransientSolver(asm, nonlinear=True, verbose=True).solve(u0, t_end=0.2, dt=0.1, bcs=bcs)
+    assert "Step    1/2:" in capsys.readouterr().out
+
+    TransientSolver(asm, nonlinear=True, verbose=False).solve(u0, t_end=0.2, dt=0.1, bcs=bcs)
+    assert capsys.readouterr().out == ""
