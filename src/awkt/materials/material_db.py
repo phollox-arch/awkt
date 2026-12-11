@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
@@ -180,6 +180,43 @@ class MaterialDB:
         """Register an existing ``Material`` object."""
         self._materials[material.name] = material
         return material
+
+    def load_defaults(self, names: Optional[Sequence[str]] = None) -> "MaterialDB":
+        """Register built-in standard materials (``water``, ``air``, ``steel``, ``aluminum``, ``copper``)."""
+        from awkt.materials.presets import register_standard_materials
+
+        return register_standard_materials(self, names=names)
+
+    @classmethod
+    def with_defaults(cls, names: Optional[Sequence[str]] = None) -> "MaterialDB":
+        """Create a ``MaterialDB`` pre-populated with built-in standard materials."""
+        return cls().load_defaults(names=names)
+
+    def add_coolprop_material(
+        self,
+        fluid: str,
+        name: Optional[str] = None,
+        properties: Sequence[str] = ("rho", "mu", "k", "cp", "h"),
+        temp_field: Optional[str] = "T",
+        pres_field: Optional[str] = "p",
+        default_temperature: float = 293.15,
+        default_pressure: float = 101325.0,
+        backend: Optional[str] = None,
+    ) -> Material:
+        """Create and register a CoolProp-backed ``Material`` in this ``MaterialDB``."""
+        from awkt.materials.coolprop import make_coolprop_material
+
+        mat = make_coolprop_material(
+            fluid=fluid,
+            name=name,
+            properties=properties,
+            temp_field=temp_field,
+            pres_field=pres_field,
+            default_temperature=default_temperature,
+            default_pressure=default_pressure,
+            backend=backend,
+        )
+        return self.add_material(mat)
 
     def define_material(
         self,

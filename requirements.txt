@@ -2,6 +2,7 @@ numpy>=1.24
 scipy>=1.10
 numba>=0.58
 meshio>=5.3
+CoolProp>=6.4
 pytest>=7.4
 # Optional backends (uncomment as needed):
 # gmsh>=4.11

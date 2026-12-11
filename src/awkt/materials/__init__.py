@@ -14,11 +14,27 @@
 
 """Material database subpackage."""
 
+from awkt.materials.coolprop import (
+    AWKT_TO_COOLPROP_PROP,
+    coolprop_property,
+    make_coolprop_material,
+)
 from awkt.materials.material_db import Material, MaterialDB, PropertyCallable, PropertyValue
+from awkt.materials.presets import (
+    get_standard_material,
+    list_standard_materials,
+    register_standard_materials,
+)
 
 __all__ = [
+    "AWKT_TO_COOLPROP_PROP",
     "Material",
     "MaterialDB",
     "PropertyCallable",
     "PropertyValue",
+    "coolprop_property",
+    "get_standard_material",
+    "list_standard_materials",
+    "make_coolprop_material",
+    "register_standard_materials",
 ]

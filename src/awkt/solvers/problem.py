@@ -33,6 +33,7 @@ class NewtonInfo:
     converged: bool
     iterations: int
     residual_norms: List[float] = field(default_factory=list)
+    jacobian_builds: int = 0
 
 
 class LinearStaticSolver:
@@ -63,7 +64,14 @@ class LinearStaticSolver:
 
 
 class NewtonRaphsonSolver:
-    """Solves nonlinear steady problems ``R(u) = 0`` with Newton-Raphson iterations."""
+    """Solves nonlinear steady problems ``R(u) = 0`` with full or modified Newton-Raphson.
+
+    Setting ``jacobian_rebuild_freq > 1`` enables Shamanskii / modified-Newton
+    iterations: the tangent matrix is assembled and LU-factorized once every
+    ``jacobian_rebuild_freq`` iterations and reused across intermediate residual
+    updates when using a factorizable backend (``SciPyBackend`` with ``spsolve``
+    or ``splu``).
+    """
 
     def __init__(
         self,
@@ -73,14 +81,18 @@ class NewtonRaphsonSolver:
         rtol: float = 1e-8,
         atol: float = 1e-10,
         line_search: bool = False,
+        jacobian_rebuild_freq: int = 1,
     ) -> None:
-        """Configure Newton-Raphson tolerances, iteration limit, and optional line search."""
+        """Configure Newton-Raphson tolerances, iteration limit, line search, and LU reuse."""
+        if jacobian_rebuild_freq < 1:
+            raise ValueError(f"jacobian_rebuild_freq must be >= 1, got {jacobian_rebuild_freq}.")
         self.assembler = assembler
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
         self.max_iter = int(max_iter)
         self.rtol = float(rtol)
         self.atol = float(atol)
         self.line_search = bool(line_search)
+        self.jacobian_rebuild_freq = int(jacobian_rebuild_freq)
         self.last_info: Optional[NewtonInfo] = None
 
     def solve(
@@ -100,9 +112,20 @@ class NewtonRaphsonSolver:
 
         norms: List[float] = []
         ref_norm: Optional[float] = None
+        cached_lu = None
+        cached_J_ff = None
+        jacobian_builds = 0
+        can_factorize = isinstance(self.backend, SciPyBackend) and self.backend.method in ("spsolve", "splu")
 
         for it in range(self.max_iter):
-            J, R = self.assembler.assemble_system(u=u, time=time)
+            rebuild = (it % self.jacobian_rebuild_freq == 0) or (cached_J_ff is None and cached_lu is None)
+            if rebuild:
+                J, R = self.assembler.assemble_system(u=u, time=time)
+                jacobian_builds += 1
+            else:
+                R = self.assembler.assemble_residual(u=u, time=time)
+                J = None
+
             r_free = R[free_dofs]
             res_norm = float(np.linalg.norm(r_free))
             norms.append(res_norm)
@@ -110,11 +133,29 @@ class NewtonRaphsonSolver:
                 ref_norm = max(res_norm, 1e-16)
 
             if res_norm <= self.atol or res_norm <= self.rtol * ref_norm:
-                self.last_info = NewtonInfo(converged=True, iterations=it, residual_norms=norms)
+                self.last_info = NewtonInfo(
+                    converged=True,
+                    iterations=it,
+                    residual_norms=norms,
+                    jacobian_builds=jacobian_builds,
+                )
                 return u
 
-            J_ff = J[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J
-            du_free = self.backend.solve_linear(J_ff, -r_free)
+            if free_dofs.size == 0:
+                du_free = np.empty(0, dtype=np.float64)
+            elif rebuild:
+                J_ff = J[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J
+                if self.jacobian_rebuild_freq > 1 and can_factorize:
+                    cached_lu = self.backend.factorize(J_ff)  # type: ignore[attr-defined]
+                    du_free = np.asarray(cached_lu.solve(-r_free), dtype=np.float64)
+                else:
+                    cached_J_ff = J_ff
+                    du_free = self.backend.solve_linear(J_ff, -r_free)
+            elif cached_lu is not None:
+                du_free = np.asarray(cached_lu.solve(-r_free), dtype=np.float64)
+            else:
+                assert cached_J_ff is not None
+                du_free = self.backend.solve_linear(cached_J_ff, -r_free)
 
             alpha = 1.0
             if self.line_search:
@@ -133,7 +174,12 @@ class NewtonRaphsonSolver:
         final_norm = float(np.linalg.norm(R_final[free_dofs]))
         norms.append(final_norm)
         converged = final_norm <= self.atol or (ref_norm is not None and final_norm <= self.rtol * ref_norm)
-        self.last_info = NewtonInfo(converged=converged, iterations=self.max_iter, residual_norms=norms)
+        self.last_info = NewtonInfo(
+            converged=converged,
+            iterations=self.max_iter,
+            residual_norms=norms,
+            jacobian_builds=jacobian_builds,
+        )
         if not converged:
             raise RuntimeError(
                 f"Newton-Raphson failed to converge in {self.max_iter} iterations "

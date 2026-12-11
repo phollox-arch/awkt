@@ -64,7 +64,8 @@ def gauss_lobatto_1d(n_pts: int) -> tuple[NDArray[np.float64], NDArray[np.float6
     leg_coeffs = np.zeros(n + 1, dtype=np.float64)
     leg_coeffs[-1] = 1.0
     dleg = np.polynomial.legendre.legder(leg_coeffs)
-    interior = np.sort(np.polynomial.legendre.legroots(dleg))
+    roots = np.real_if_close(np.polynomial.legendre.legroots(dleg), tol=1e5)
+    interior = np.sort(np.asarray(roots, dtype=np.float64))
     pts = np.concatenate(([-1.0], interior, [1.0]))
     leg_vals = np.polynomial.legendre.legval(pts, leg_coeffs)
     wts = 2.0 / (n * (n + 1) * (leg_vals ** 2))

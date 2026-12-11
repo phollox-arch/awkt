@@ -115,10 +115,16 @@ class IncompressibleEulerForm(WeakForm):
             raise ValueError("Euler body_force / f must be a vector of length spatial_dim.")
         return rho, bf
 
+    def _eval_mu(self, ctx: ElementEvalContext) -> Optional[NDArray[np.float64]]:
+        """Return dynamic viscosity ``mu`` of shape ``(E, Q)``, or ``None`` for inviscid Euler."""
+        return None
+
     def _stabilization_params(
         self,
         ctx: ElementEvalContext,
         v: NDArray[np.float64],
+        rho: NDArray[np.float64],
+        mu: Optional[NDArray[np.float64]],
     ) -> Tuple[
         NDArray[np.float64],
         NDArray[np.float64],
@@ -134,24 +140,32 @@ class IncompressibleEulerForm(WeakForm):
         s = v_sq + self.v_ref * self.v_ref
         v_reg = np.sqrt(s)
 
-        tau_base = 0.5 * h_e / v_reg  # (E, Q)
+        a_inv = (2.0 / h_e) ** 2  # (E, 1)
+        if mu is not None:
+            nu_kin = mu / rho
+            d_visc = (4.0 * nu_kin / (h_e * h_e)) ** 2
+        else:
+            d_visc = 0.0
+
+        denom_sq = a_inv * s + d_visc
+        tau_base = 1.0 / np.sqrt(denom_sq)
         tau_supg = self.supg_scale * tau_base
         tau_pspg = self.pspg_scale * tau_base
         tau_lsic = self.lsic_scale * h_e * v_reg
 
-        # d(v_reg^{-1})/dv_j = -v_j / s^{3/2} = -(1/v_reg) * (v_j / s)
-        factor = -v / s[..., None]  # (E, Q, d)
+        # d(denom_sq^{-1/2})/dv_j = -a_inv * tau_base^3 * v_j = -tau_base * (a_inv * v_j / denom_sq)
+        factor = -(a_inv[..., None] * v) / denom_sq[..., None]  # (E, Q, d)
         dtau_supg = tau_supg[..., None] * factor
         dtau_pspg = tau_pspg[..., None] * factor
-        dtau_lsic = -tau_lsic[..., None] * factor
+        dtau_lsic = (tau_lsic / s)[..., None] * v
         return tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic
 
     def _assemble_blocks(
         self, ctx: ElementEvalContext, compute_jacobian: bool
     ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
-        """Assemble Euler element residual and optionally exact Newton tangent matrix."""
+        """Assemble Euler/Navier-Stokes element residual and optionally exact Newton tangent."""
         if ctx.grad_N is None:
-            raise ValueError("IncompressibleEulerForm requires volume gradients grad_N.")
+            raise ValueError(f"{type(self).__name__} requires volume gradients grad_N.")
 
         E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
         n_v = N * d
@@ -164,6 +178,7 @@ class IncompressibleEulerForm(WeakForm):
         grad_p = ctx.field_gradients[self.pres_field]  # (E, Q, d)
 
         rho, bf = self._eval_rho_and_force(ctx)
+        mu = self._eval_mu(ctx)
         conv = np.einsum("eqj,eqij->eqi", v, grad_v)  # (E, Q, d)
         div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
         r_m = rho[..., None] * conv + grad_p - bf
@@ -171,6 +186,9 @@ class IncompressibleEulerForm(WeakForm):
         Re_v = np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, conv, ctx.jxw)
         Re_v -= np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw)
         Re_v -= np.einsum("eqai,eq,eq->eai", ctx.grad_N, p, ctx.jxw)
+        if mu is not None:
+            two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
+            Re_v += np.einsum("eq,eqij,eqaj,eq->eai", mu, two_eps, ctx.grad_N, ctx.jxw)
 
         Re_p = np.einsum("qa,eq,eq->ea", ctx.N, div_v, ctx.jxw)
         if self.pressure_penalty != 0.0:
@@ -188,13 +206,20 @@ class IncompressibleEulerForm(WeakForm):
             for i in range(d):
                 K_vv[:, :, i, :, i] += k_adv_diag
             K_vv += np.einsum("qa,eq,eqij,qb,eq->eaibj", ctx.N, rho, grad_v, ctx.N, ctx.jxw)
+            if mu is not None:
+                k_visc_diag = np.einsum("eq,eqaj,eqbj,eq->eab", mu, ctx.grad_N, ctx.grad_N, ctx.jxw)
+                for i in range(d):
+                    K_vv[:, :, i, :, i] += k_visc_diag
+                K_vv += np.einsum("eq,eqak,eqbi,eq->eaibk", mu, ctx.grad_N, ctx.grad_N, ctx.jxw)
             K_vp -= np.einsum("eqai,qb,eq->eaib", ctx.grad_N, ctx.N, ctx.jxw)
             K_pv += np.einsum("qa,eqbj,eq->eabj", ctx.N, ctx.grad_N, ctx.jxw)
             if self.pressure_penalty != 0.0:
                 K_pp += self.pressure_penalty * np.einsum("qa,qb,eq->eab", ctx.N, ctx.N, ctx.jxw)
 
         if self.stabilization:
-            tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic = self._stabilization_params(ctx, v)
+            tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic = self._stabilization_params(
+                ctx, v, rho, mu
+            )
 
             if self.supg_scale != 0.0:
                 Re_v += np.einsum("eq,eqa,eqi,eq->eai", tau_supg, v_dot_gN, r_m, ctx.jxw)

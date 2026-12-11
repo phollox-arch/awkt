@@ -60,7 +60,7 @@ class SciPyBackend(LinearBackend):
         maxiter: int = 5000,
         preconditioner: str = "jacobi",
     ) -> None:
-        """Configure SciPy sparse solver (``'spsolve'``, ``'cg'``, or ``'gmres'``)."""
+        """Configure SciPy sparse solver (``'spsolve'``, ``'splu'``, ``'cg'``, ``'gmres'``, or ``'bicgstab'``)."""
         self.method = method.lower()
         self.rtol = float(rtol)
         self.maxiter = int(maxiter)
@@ -80,6 +80,10 @@ class SciPyBackend(LinearBackend):
             return spla.LinearOperator((n, n), matvec=ilu.solve, dtype=np.float64)
         raise ValueError(f"Unknown preconditioner '{self.preconditioner}'.")
 
+    def factorize(self, A: sp.csr_matrix) -> spla.SuperLU:
+        """Compute a reusable SuperLU factorization of ``A`` for repeated back-solves."""
+        return spla.splu(A.tocsc())
+
     def solve_linear(
         self, A: sp.csr_matrix, b: NDArray[np.float64]
     ) -> NDArray[np.float64]:
@@ -88,12 +92,16 @@ class SciPyBackend(LinearBackend):
             return np.empty(0, dtype=np.float64)
         if self.method == "spsolve":
             return np.asarray(spla.spsolve(A, b), dtype=np.float64)
+        if self.method == "splu":
+            return np.asarray(self.factorize(A).solve(b), dtype=np.float64)
 
         M = self._build_preconditioner(A)
         if self.method == "cg":
             x, info = spla.cg(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
         elif self.method == "gmres":
             x, info = spla.gmres(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
+        elif self.method == "bicgstab":
+            x, info = spla.bicgstab(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
         else:
             raise ValueError(f"Unknown SciPy linear solver method '{self.method}'.")
         if info != 0:
