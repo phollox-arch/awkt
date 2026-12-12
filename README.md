@@ -1,3 +1,9 @@
+<div align="center">
+  <img src="awkt_logo.png" alt="AWKT logo" width="200">
+  <h1>AWKTProject Name</h1>
+  <p>Aguacate is good.</p>
+</div>
+
 # AWKT
 
 **AWKT** is a modular Python finite element solver for coupled multiphysics problems, featuring:
