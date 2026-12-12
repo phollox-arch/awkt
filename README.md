@@ -1,7 +1,7 @@
 <div align="center">
   <img src="awkt_logo.png" alt="AWKT logo" width="200">
-  <h1>AWKTProject Name</h1>
-  <p>Aguacate is good.</p>
+  <h1>AWKT: Accelerated Weak-form Kernel Toolkit</h1>
+  <p><i>Aguacate</i> is good.</p>
 </div>
 
 # AWKT
