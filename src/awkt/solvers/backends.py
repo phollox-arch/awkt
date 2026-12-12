@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Optional, Tuple, Union
+from typing import Any, Literal, Optional, Tuple, Union
 import numpy as np
 import scipy.linalg as la
 import scipy.sparse as sp
@@ -52,21 +52,41 @@ class LinearBackend(ABC):
         """
 
 
+SciPyMethod = Literal["spsolve", "splu", "cg", "gmres", "bicgstab"]
+SciPyPreconditioner = Literal["none", "jacobi", "ilu"]
+VALID_SCIPY_METHODS: Tuple[str, ...] = ("spsolve", "splu", "cg", "gmres", "bicgstab")
+VALID_SCIPY_PRECONDITIONERS: Tuple[str, ...] = ("none", "jacobi", "ilu")
+
+
 class SciPyBackend(LinearBackend):
     """SciPy sparse direct and iterative linear/eigenvalue backend."""
 
     def __init__(
         self,
-        method: str = "spsolve",
+        method: SciPyMethod = "spsolve",
         rtol: float = 1e-10,
         maxiter: int = 5000,
-        preconditioner: str = "jacobi",
+        preconditioner: SciPyPreconditioner = "jacobi",
     ) -> None:
         """Configure SciPy sparse solver (``'spsolve'``, ``'splu'``, ``'cg'``, ``'gmres'``, or ``'bicgstab'``)."""
-        self.method = method.lower()
+        method_norm = method.lower()
+        precond_norm = preconditioner.lower()
+        if method_norm not in VALID_SCIPY_METHODS:
+            raise ValueError(
+                f"Unknown SciPy linear solver method {method!r}; expected one of {VALID_SCIPY_METHODS}."
+            )
+        if precond_norm not in VALID_SCIPY_PRECONDITIONERS:
+            raise ValueError(
+                f"Unknown SciPy preconditioner {preconditioner!r}; expected one of {VALID_SCIPY_PRECONDITIONERS}."
+            )
+        if rtol <= 0.0:
+            raise ValueError(f"SciPyBackend rtol must be > 0, got {rtol}.")
+        if maxiter < 1:
+            raise ValueError(f"SciPyBackend maxiter must be >= 1, got {maxiter}.")
+        self.method: str = method_norm
         self.rtol = float(rtol)
         self.maxiter = int(maxiter)
-        self.preconditioner = preconditioner.lower()
+        self.preconditioner: str = precond_norm
 
     def _build_preconditioner(self, A: sp.csr_matrix) -> Optional[spla.LinearOperator]:
         """Construct a Jacobi or incomplete-LU preconditioner operator for iterative solvers."""
@@ -204,6 +224,15 @@ class PETScBackend(LinearBackend):
                 "petsc4py is required for PETScBackend. Install petsc4py "
                 "(e.g., `pip install -e .[petsc]`)."
             ) from exc
+
+        if not str(ksp_type).strip():
+            raise ValueError("PETScBackend ksp_type must be a non-empty string.")
+        if not str(pc_type).strip():
+            raise ValueError("PETScBackend pc_type must be a non-empty string.")
+        if rtol <= 0.0 or atol <= 0.0:
+            raise ValueError(f"PETScBackend rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
+        if max_it < 1:
+            raise ValueError(f"PETScBackend max_it must be >= 1, got {max_it}.")
 
         self._PETSc = PETSc
         self.ksp_type = ksp_type

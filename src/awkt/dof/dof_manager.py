@@ -357,6 +357,10 @@ class DOFManager:
     ) -> None:
         """Write nodal or element-wise values for ``field_name`` into ``global_vec`` in-place."""
         fld = self.fields[field_name]
+        if fld.location == "edge":
+            raise ValueError(
+                f"insert_field does not support 'edge' field '{field_name}'; assign edge DOFs directly via field_slices."
+            )
         arr = np.asarray(nodal_values, dtype=np.float64)
         if fld.tensor_shape is not None and arr.ndim == 3 and arr.shape[1:] == fld.tensor_shape:
             arr = tensor_to_flat(arr, symmetric=fld.symmetric)
@@ -364,11 +368,22 @@ class DOFManager:
             arr = arr[:, None]
 
         if fld.location == "nodal":
+            expected = (self.geometry.n_nodes, fld.n_components)
+            if arr.shape != expected:
+                raise ValueError(
+                    f"Field '{field_name}' expects nodal array shape {expected}, got {arr.shape}."
+                )
             table = self.node_dofs[field_name]
             mask = table >= 0
             global_vec[table[mask]] = arr[mask]
             return
 
+        total_vol = sum(blk.n_elements for _bi, blk in self._vol_blocks)
+        expected = (total_vol, fld.n_components)
+        if arr.shape != expected:
+            raise ValueError(
+                f"Element field '{field_name}' expects array shape {expected}, got {arr.shape}."
+            )
         offset = 0
         for blk_idx, blk in self._vol_blocks:
             table = self.elem_dofs[field_name][blk_idx]

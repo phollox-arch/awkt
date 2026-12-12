@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 from awkt.assembly.assembler import Assembler
 from awkt.dof.fields import DirichletBC
 from awkt.solvers.backends import LinearBackend, SciPyBackend
+from awkt.solvers.problem import _check_pressure_nullspace_warning, _emit_solver_log
 
 
 @dataclass
@@ -62,26 +63,76 @@ class SegregatedCoupledSolver:
         if not field_groups:
             raise ValueError("field_groups must contain at least one group of field names.")
         n_grp = len(field_groups)
+        known_fields = set(assembler.dof_manager.fields.keys())
+        norm_groups = [tuple(g) for g in field_groups]
+        for idx, grp in enumerate(norm_groups):
+            if not grp:
+                raise ValueError(f"field_groups[{idx}] must not be empty.")
+            for fname in grp:
+                if fname not in known_fields:
+                    raise ValueError(
+                        f"Unknown field {fname!r} in field_groups[{idx}]; available fields: {sorted(known_fields)}."
+                    )
+
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
+        if rtol <= 0.0 or atol <= 0.0:
+            raise ValueError(f"rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
+
+        if relaxations is not None:
+            if len(relaxations) != n_grp:
+                raise ValueError(
+                    f"Length of relaxations ({len(relaxations)}) must match field_groups ({n_grp})."
+                )
+            rel_list = [float(r) for r in relaxations]
+            if any(r <= 0.0 for r in rel_list):
+                raise ValueError(f"All relaxation factors must be > 0, got {rel_list}.")
+        else:
+            rel_list = [1.0] * n_grp
+
+        if pseudo_dts is not None:
+            if len(pseudo_dts) != n_grp:
+                raise ValueError(
+                    f"Length of pseudo_dts ({len(pseudo_dts)}) must match field_groups ({n_grp})."
+                )
+            pdt_list = [float(dt) if dt is not None else None for dt in pseudo_dts]
+            if any(dt is not None and dt <= 0.0 for dt in pdt_list):
+                raise ValueError(f"All non-None pseudo_dts must be > 0, got {pdt_list}.")
+        else:
+            pdt_list = [None] * n_grp
+
+        if inner_iters is not None:
+            if len(inner_iters) != n_grp:
+                raise ValueError(
+                    f"Length of inner_iters ({len(inner_iters)}) must match field_groups ({n_grp})."
+                )
+            in_list = [int(n) for n in inner_iters]
+            if any(n < 1 for n in in_list):
+                raise ValueError(f"All inner_iters entries must be >= 1, got {in_list}.")
+        else:
+            in_list = [1] * n_grp
+
+        bounds_dict: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        if field_bounds is not None:
+            for fname, (lo, hi) in field_bounds.items():
+                if fname not in known_fields:
+                    raise ValueError(
+                        f"Unknown field {fname!r} in field_bounds; available fields: {sorted(known_fields)}."
+                    )
+                if lo is not None and hi is not None and float(lo) > float(hi):
+                    raise ValueError(f"Invalid bounds for {fname!r}: lower={lo} > upper={hi}.")
+                bounds_dict[fname] = (float(lo) if lo is not None else None, float(hi) if hi is not None else None)
+
         self.assembler = assembler
-        self.field_groups = [tuple(g) for g in field_groups]
+        self.field_groups = norm_groups
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
         self.max_iter = int(max_iter)
         self.rtol = float(rtol)
         self.atol = float(atol)
-        self.relaxations = (
-            [float(r) for r in relaxations] if relaxations is not None else [1.0] * n_grp
-        )
-        self.pseudo_dts = (
-            [float(dt) if dt is not None else None for dt in pseudo_dts]
-            if pseudo_dts is not None
-            else [None] * n_grp
-        )
-        self.inner_iters = (
-            [int(n) for n in inner_iters] if inner_iters is not None else [1] * n_grp
-        )
-        self.field_bounds: Dict[str, Tuple[Optional[float], Optional[float]]] = (
-            dict(field_bounds) if field_bounds is not None else {}
-        )
+        self.relaxations = rel_list
+        self.pseudo_dts = pdt_list
+        self.inner_iters = in_list
+        self.field_bounds = bounds_dict
         self.verbose = bool(verbose)
         self.last_info: Optional[SegregatedInfo] = None
 
@@ -122,6 +173,7 @@ class SegregatedCoupledSolver:
         callback: Optional[Callable[[int, float, NDArray[np.float64]], None]] = None,
     ) -> NDArray[np.float64]:
         """Run segregated Gauss-Seidel / pseudo-transient iterations until global residual converges."""
+        _check_pressure_nullspace_warning(self.assembler, bcs)
         n_dofs = self.assembler.dof_manager.n_dofs
         u = np.zeros(n_dofs, dtype=np.float64) if u0 is None else np.array(u0, dtype=np.float64, copy=True)
         d_dofs, d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=time)
@@ -152,8 +204,10 @@ class SegregatedCoupledSolver:
 
             if rnorm <= self.atol or rnorm <= self.rtol * ref_norm:
                 converged = True
-                if self.verbose:
-                    print(f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e}) [converged]")
+                _emit_solver_log(
+                    f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e}) [converged]",
+                    self.verbose,
+                )
                 break
 
             for grp, g_dofs, relax, p_dt, n_in in zip(
@@ -171,8 +225,10 @@ class SegregatedCoupledSolver:
                     u[g_dofs] += relax * du_g
                     self._apply_field_bounds(u, grp, free_mask)
 
-            if self.verbose:
-                print(f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e})")
+            _emit_solver_log(
+                f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e})",
+                self.verbose,
+            )
 
         if not converged:
             R_final = self.assembler.assemble_residual(u=u, time=time)

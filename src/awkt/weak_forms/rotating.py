@@ -128,6 +128,7 @@ class MRFEulerForm(IncompressibleEulerForm):
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
         )
+        self.supports_transient = False
         self.angular_velocity = angular_velocity
         self.center = center
 
@@ -194,6 +195,7 @@ class MRFNavierStokesForm(IncompressibleNavierStokesForm):
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
         )
+        self.supports_transient = False
         self.angular_velocity = angular_velocity
         self.center = center
 

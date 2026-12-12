@@ -41,7 +41,7 @@ Implements the **Multiple Reference Frame (MRF)** frozen-rotor formulation ([*Lu
 where `u_frame = Ω × (x - center)`:
 - **Frame-advection term** `ρ ((v - u_frame) · ∇) v`: transports momentum relative to the rotating frame while keeping `v` continuous across static/rotating interfaces (no sliding-mesh interpolation required).
 - **Coriolis / frame-rotation term** `ρ (Ω × v)`: accounts for rotational acceleration when differentiating the absolute velocity in a rotating coordinate basis.
-- **Usage & Options**: `MRFEulerForm` / `MRFNavierStokesForm(omega=..., center=(0.0, 0.0, 0.0))` accept scalar `ω_z` (2D) or 3-vector `Ω` (3D). Helper property `mrf_wf.frame_velocity` feeds `DirichletBC` directly for no-slip spinning blades/hubs. Steady MRF only; transient MRF raises `NotImplementedError` until sliding-mesh/non-conformal facet integration is added.
+- **Usage & Options**: `MRFEulerForm` / `MRFNavierStokesForm(omega=..., center=(0.0, 0.0, 0.0))` accept scalar `ω_z` (2D) or 3-vector `Ω` (3D). Helper property `mrf_wf.frame_velocity` feeds `DirichletBC` directly for no-slip spinning blades/hubs. Both classes advertise `supports_transient = False` so `TransientSolver` rejects transient MRF upfront with `NotImplementedError` until sliding-mesh/non-conformal facet integration is added.
 
 ---
 

@@ -146,6 +146,7 @@ class WeakForm(ABC):
         is_boundary_facet: bool = False,
         volume_domains: Optional[Sequence[TagIdentifier]] = None,
         manifold_dim: Optional[int] = None,
+        supports_transient: bool = True,
     ) -> None:
         """Store weak form metadata, active fields, target domains, and integration order."""
         mode_count = int(bool(is_boundary)) + int(bool(is_interior_facet)) + int(bool(is_boundary_facet))
@@ -165,6 +166,7 @@ class WeakForm(ABC):
         self.quadrature_order = quadrature_order
         self.requires_material = bool(requires_material)
         self.manifold_dim = int(manifold_dim) if manifold_dim is not None else None
+        self.supports_transient = bool(supports_transient)
 
     @abstractmethod
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:

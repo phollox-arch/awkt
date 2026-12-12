@@ -16,7 +16,7 @@ Supported reference element topologies:
 - **2D**: `tri3`, `tri6`, `quad4`, `quad8`, `quad9` (2D domains, 3D boundary surfaces, or embedded 3D shells via `manifold_dim=2`)
 - **3D**: `tet4`, `tet10`, `hex8`, `hex20`, `hex27`
 
-Meshes can be constructed programmatically or imported from Gmsh `.msh` files via `read_gmsh` (powered by `meshio`).
+Meshes can be constructed programmatically or imported from Gmsh `.msh` files via `read_gmsh` (powered by `meshio`). `Geometry.check_quality(raise_on_inverted=...)` returns a `MeshQualityReport` verifying positive element Jacobian determinants (`min_det_j > 0`) and flagging inverted/degenerate cells before assembly.
 
 ---
 
@@ -36,7 +36,7 @@ Meshes can be constructed programmatically or imported from Gmsh `.msh` files vi
 
 `MaterialDB` binds `Material` definitions to `(domain, weak_form)` pairs (`mdb.assign(domain, wf, mat_name)`). Every property may be:
 - A constant scalar, vector, or tensor; or
-- A dynamic callable of `(fields, coords, time)` with finite-difference field derivatives (`evaluate_derivative`) automatically propagated into analytical Jacobians.
+- A dynamic callable implementing `MaterialPropertyProtocol` of `(fields, coords, time)` with finite-difference field derivatives (`evaluate_derivative`) automatically propagated into analytical Jacobians.
 
 Built-in presets via `MaterialDB.with_defaults([...])` cover `"water"`, `"air"`, `"steel"`, `"aluminum"`, and `"copper"`. When `CoolProp` is installed:
 - `add_coolprop_material(...)` wraps single-phase `PropsSI` lookups in `(T, P)` or `(H, P)` space.
@@ -48,18 +48,18 @@ Built-in presets via `MaterialDB.with_defaults([...])` cover `"water"`, `"air"`,
 
 `Assembler` compiles per-`(weak_form, block, tag)` evaluation batches with parallel Numba isoparametric kinematics (`compute_volume_kinematics_numba`, `compute_boundary_kinematics_numba`, `compute_manifold_kinematics_numba`), greedy element coloring for race-free CSR scatter, and optional interior/boundary facet trace assembly (`FacetEvalContext`) for discontinuous/upwind methods.
 
-Multiple `WeakForm` objects targeting the same field and domain are accumulated **additively** into `R` and `J`, making multiphysics couplings (conduction + radiation + Joule heating + boundary conditions) completely modular.
+Multiple `WeakForm` objects targeting the same field and domain are accumulated **additively** into `R` and `J`, making multiphysics couplings (conduction + radiation + Joule heating + boundary conditions) completely modular. Each `WeakForm` exposes `supports_transient` so time-dependent drivers reject steady-only forms upfront before stepping begins.
 
 ---
 
 ## 5. Solvers, Backends & Postprocessing (`awkt.solvers`, `awkt.io`)
 
-- **`LinearStaticSolver`**: Direct/iterative solve of linear problems (`K u = f`).
-- **`NewtonRaphsonSolver`**: Full/modified Newton (`jacobian_rebuild_freq` with LU caching), backtracking line search, iteration residual logging (`verbose=True`/`False`), and external progress `callback(it, norm, u)`.
-- **`SegregatedCoupledSolver`**: Block Gauss–Seidel Newton over user-defined `field_groups` (e.g., `[("v", "p"), ("nu_tilde",)]` or `[("v", "p"), ("k",), ("omega",)]`) sharing one monolithic `Assembler`, with per-block under-relaxation (`relaxations`), optional pseudo-time mass damping (`pseudo_dts`), multi-sweep inner iterations (`inner_iters`), and field positivity clamping (`field_bounds`), ideal as a segregated startup before a final coupled `NewtonRaphsonSolver` polish.
-- **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`), plus `callback`.
+- **`LinearStaticSolver`**: Direct/iterative solve of linear problems (`K u = f`), recording `LinearStaticInfo` diagnostics (`last_info`) and warning if an incompressible flow problem omits both pressure `DirichletBC` and `pressure_penalty`.
+- **`NewtonRaphsonSolver`**: Full/modified Newton (`jacobian_rebuild_freq` with LU caching), backtracking line search, structured convergence `NewtonInfo` (`last_info`), `awkt.solvers` `logging` + `verbose=True`/`False`, and external progress `callback(it, norm, u)`.
+- **`SegregatedCoupledSolver`**: Block Gauss–Seidel Newton over validated `field_groups` (e.g., `[("v", "p"), ("nu_tilde",)]` or `[("v", "p"), ("k",), ("omega",)]`) sharing one monolithic `Assembler`, with per-block under-relaxation (`relaxations`), optional pseudo-time mass damping (`pseudo_dts`), multi-sweep inner iterations (`inner_iters`), and field positivity clamping (`field_bounds`), ideal as a segregated startup before a final coupled `NewtonRaphsonSolver` polish.
+- **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`, optional `line_search`), `supports_transient` pre-check, enforceable per-step nonlinear convergence (`strict_convergence=True`, exposing `TransientInfo` via `last_info`), and `callback`.
 - **`EigenSolver`**: Generalized symmetric and non-symmetric modal/stability solver (`K φ = λ M φ` and `solve_stability(u0, ...)` for linearized DAE stability `(-J(u_0)) φ = λ M φ` via complex shift-invert Arnoldi).
-- **Linear Backends**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with optional `"ilu"` or `"jacobi"` preconditioners) and optional `PETScBackend`.
+- **Linear Backends & Logging**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with `"none"`, `"jacobi"`, or `"ilu"` preconditioners validated eagerly at construction via `SciPyMethod`/`SciPyPreconditioner` `Literal` types) and optional `PETScBackend`; solver diagnostics route through Python's `logging.getLogger("awkt.solvers")`.
 - **VTK / ParaView Output**: `write_vtu` exports nodal and cell data (auto-padding 2D coordinates to 3D VTK points) and `write_pvd` builds transient time-series collections. Requires an external viewer such as **[ParaView](https://www.paraview.org/)** (or **PyVista** / **VisIt**) installed on your system to inspect results visually.
 
 ---

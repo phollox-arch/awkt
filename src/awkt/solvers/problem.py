@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
@@ -24,6 +25,58 @@ from numpy.typing import NDArray
 from awkt.assembly.assembler import Assembler
 from awkt.dof.fields import DirichletBC
 from awkt.solvers.backends import LinearBackend, SciPyBackend
+
+_SOLVER_LOGGER = logging.getLogger("awkt.solvers")
+_SOLVER_LOGGER.addHandler(logging.NullHandler())
+
+
+def _emit_solver_log(message: str, verbose: bool) -> None:
+    """Record solver progress via ``awkt.solvers`` logger and print if no user handler emits."""
+    _SOLVER_LOGGER.info(message)
+    if not verbose:
+        return
+    # NullHandler and pytest's internal LogCaptureHandler do not echo to user stdout/stderr;
+    # only suppress direct console printing when an actual user-configured handler is active.
+    cur: Optional[logging.Logger] = _SOLVER_LOGGER
+    has_user_handler = False
+    while cur is not None:
+        if any(
+            not isinstance(h, logging.NullHandler) and not type(h).__module__.startswith("_pytest")
+            for h in cur.handlers
+        ):
+            has_user_handler = True
+            break
+        cur = cur.parent if cur.propagate else None
+    if not has_user_handler:
+        print(message)
+
+
+def _check_pressure_nullspace_warning(assembler: Assembler, bcs: Sequence[DirichletBC]) -> None:
+    """Warn if an incompressible flow form has neither pressure Dirichlet BCs nor pressure_penalty."""
+    from awkt.weak_forms.euler import IncompressibleEulerForm
+
+    incomp_forms = [wf for wf in assembler.weak_forms if isinstance(wf, IncompressibleEulerForm)]
+    if not incomp_forms:
+        return
+    if any(getattr(wf, "pressure_penalty", 0.0) > 0.0 for wf in incomp_forms):
+        return
+    pres_fields = {wf.pres_field for wf in incomp_forms}
+    if any(bc.field_name in pres_fields for bc in bcs):
+        return
+    _SOLVER_LOGGER.warning(
+        "Incompressible flow solve has no pressure DirichletBC and pressure_penalty=0.0; "
+        "the pressure gauge may be singular."
+    )
+
+
+@dataclass
+class LinearStaticInfo:
+    """Diagnostics from a ``LinearStaticSolver`` solve."""
+
+    converged: bool
+    n_free_dofs: int
+    n_dirichlet_dofs: int
+    residual_norm: float
 
 
 @dataclass
@@ -34,6 +87,16 @@ class NewtonInfo:
     iterations: int
     residual_norms: List[float] = field(default_factory=list)
     jacobian_builds: int = 0
+
+
+@dataclass
+class TransientInfo:
+    """Convergence diagnostics from a ``TransientSolver`` trajectory."""
+
+    converged: bool
+    step_iterations: List[int] = field(default_factory=list)
+    step_residuals: List[float] = field(default_factory=list)
+    failed_step: Optional[int] = None
 
 
 class LinearStaticSolver:
@@ -47,6 +110,7 @@ class LinearStaticSolver:
         """Initialize linear static solver with an ``Assembler`` and ``LinearBackend``."""
         self.assembler = assembler
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
+        self.last_info: Optional[LinearStaticInfo] = None
 
     def solve(
         self,
@@ -54,12 +118,20 @@ class LinearStaticSolver:
         time: float = 0.0,
     ) -> NDArray[np.float64]:
         """Assemble at ``u = 0``, eliminate Dirichlet DOFs, and solve."""
+        _check_pressure_nullspace_warning(self.assembler, bcs)
         u0 = np.zeros(self.assembler.dof_manager.n_dofs, dtype=np.float64)
         K, R = self.assembler.assemble_system(u=u0, time=time)
         K_ff, rhs_eff, free_dofs, d_dofs, d_vals = self.assembler.apply_dirichlet_elimination(
             K, -R, bcs=bcs, time=time, lifting=True
         )
         u_free = self.backend.solve_linear(K_ff, rhs_eff)
+        res_norm = float(np.linalg.norm(K_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0
+        self.last_info = LinearStaticInfo(
+            converged=bool(np.isfinite(res_norm)),
+            n_free_dofs=int(free_dofs.size),
+            n_dirichlet_dofs=int(d_dofs.size),
+            residual_norm=res_norm,
+        )
         return self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
 
 
@@ -105,6 +177,7 @@ class NewtonRaphsonSolver:
         callback: Optional[Callable[[int, float, NDArray[np.float64]], None]] = None,
     ) -> NDArray[np.float64]:
         """Run Newton-Raphson starting from ``u0`` until ``||R_F||`` converges."""
+        _check_pressure_nullspace_warning(self.assembler, bcs)
         n_dofs = self.assembler.dof_manager.n_dofs
         u = np.zeros(n_dofs, dtype=np.float64) if u0 is None else np.array(u0, dtype=np.float64, copy=True)
 
@@ -140,11 +213,11 @@ class NewtonRaphsonSolver:
                 callback(it, res_norm, u)
 
             if res_norm <= self.atol or res_norm <= self.rtol * ref_norm:
-                if self.verbose:
-                    print(
-                        f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
-                        f"(rel = {rel_norm:.3e}) [converged]"
-                    )
+                _emit_solver_log(
+                    f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
+                    f"(rel = {rel_norm:.3e}) [converged]",
+                    self.verbose,
+                )
                 self.last_info = NewtonInfo(
                     converged=True,
                     iterations=it,
@@ -179,12 +252,12 @@ class NewtonRaphsonSolver:
                         break
                     alpha *= 0.5
 
-            if self.verbose:
-                mode_tag = "J" if rebuild else "LU-reuse"
-                print(
-                    f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
-                    f"(rel = {rel_norm:.3e}) alpha={alpha:.3g} [{mode_tag}]"
-                )
+            mode_tag = "J" if rebuild else "LU-reuse"
+            _emit_solver_log(
+                f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
+                f"(rel = {rel_norm:.3e}) alpha={alpha:.3g} [{mode_tag}]",
+                self.verbose,
+            )
 
             u[free_dofs] += alpha * du_free
 
@@ -196,12 +269,12 @@ class NewtonRaphsonSolver:
         if callback is not None:
             callback(self.max_iter, final_norm, u)
         converged = final_norm <= self.atol or (ref_norm is not None and final_norm <= self.rtol * ref_norm)
-        if self.verbose:
-            status = "converged" if converged else "FAILED"
-            print(
-                f"Newton iter {self.max_iter:3d}: ||R|| = {final_norm:.3e} "
-                f"(rel = {final_rel:.3e}) [{status}]"
-            )
+        status = "converged" if converged else "FAILED"
+        _emit_solver_log(
+            f"Newton iter {self.max_iter:3d}: ||R|| = {final_norm:.3e} "
+            f"(rel = {final_rel:.3e}) [{status}]",
+            self.verbose,
+        )
         self.last_info = NewtonInfo(
             converged=converged,
             iterations=self.max_iter,
@@ -232,11 +305,17 @@ class TransientSolver:
         max_newton_iter: int = 20,
         rtol: float = 1e-8,
         atol: float = 1e-10,
+        line_search: bool = False,
+        strict_convergence: bool = True,
         verbose: bool = True,
     ) -> None:
         """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson) and logging."""
         if not (0.0 < theta <= 1.0):
             raise ValueError(f"theta must be in (0, 1], got {theta}.")
+        if max_newton_iter < 1:
+            raise ValueError(f"max_newton_iter must be >= 1, got {max_newton_iter}.")
+        if rtol <= 0.0 or atol <= 0.0:
+            raise ValueError(f"rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
         self.assembler = assembler
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
         self.theta = float(theta)
@@ -244,7 +323,10 @@ class TransientSolver:
         self.max_newton_iter = int(max_newton_iter)
         self.rtol = float(rtol)
         self.atol = float(atol)
+        self.line_search = bool(line_search)
+        self.strict_convergence = bool(strict_convergence)
         self.verbose = bool(verbose)
+        self.last_info: Optional[TransientInfo] = None
 
     def solve(
         self,
@@ -260,6 +342,12 @@ class TransientSolver:
         Returns:
             ``(times, snapshots)`` including the initial state at ``t0``.
         """
+        for wf in self.assembler.weak_forms:
+            if not getattr(wf, "supports_transient", True):
+                raise NotImplementedError(
+                    f"WeakForm '{wf.name}' has supports_transient=False and cannot be used with TransientSolver."
+                )
+        _check_pressure_nullspace_warning(self.assembler, bcs)
         if dt <= 0.0 or t_end <= t0:
             raise ValueError("Require dt > 0 and t_end > t0.")
         n_steps = int(np.ceil((t_end - t0) / dt))
@@ -273,6 +361,10 @@ class TransientSolver:
 
         times = [float(t0)]
         snapshots = [u_curr.copy()]
+        step_iterations: List[int] = []
+        step_residuals: List[float] = []
+        all_converged = True
+        first_failed_step: Optional[int] = None
         if callback is not None:
             callback(0, float(t0), u_curr)
 
@@ -300,8 +392,9 @@ class TransientSolver:
                 )
                 u_free = self.backend.solve_linear(A_ff, rhs_eff)
                 u_next = self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
-                if self.verbose:
-                    print(f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g}")
+                step_iterations.append(1)
+                step_residuals.append(float(np.linalg.norm(A_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0)
+                _emit_solver_log(f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g}", self.verbose)
             else:
                 u_next = u_curr.copy()
                 # Enforce Dirichlet values at t_new before Newton iterations so du_D = 0
@@ -310,6 +403,7 @@ class TransientSolver:
                 ref_norm: Optional[float] = None
                 gnorm = 0.0
                 newton_iters = 0
+                step_converged = False
                 for it in range(self.max_newton_iter):
                     J_new, R_new = self.assembler.assemble_system(
                         u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
@@ -323,15 +417,63 @@ class TransientSolver:
                     if ref_norm is None:
                         ref_norm = max(gnorm, 1e-16)
                     if gnorm <= self.atol or gnorm <= self.rtol * ref_norm:
+                        step_converged = True
                         break
                     J_G = (inv_dt * M + theta * J_new).tocsr()
                     J_ff = J_G[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J_G
                     du_free = self.backend.solve_linear(J_ff, -g_free)
-                    u_next[free_dofs] += du_free
-                if self.verbose:
-                    print(
-                        f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g} | "
-                        f"Newton iters = {newton_iters}, ||G|| = {gnorm:.3e}"
+                    alpha = 1.0
+                    if self.line_search:
+                        for _ in range(8):
+                            u_try = u_next.copy()
+                            u_try[free_dofs] += alpha * du_free
+                            R_try = self.assembler.assemble_residual(
+                                u=u_try, time=t_new, u_prev=u_curr, dt=actual_dt
+                            )
+                            G_try = inv_dt * (M @ (u_try - u_curr)) + theta * R_try
+                            if R_old is not None:
+                                G_try += (1.0 - theta) * R_old
+                            if float(np.linalg.norm(G_try[free_dofs])) < gnorm:
+                                break
+                            alpha *= 0.5
+                    u_next[free_dofs] += alpha * du_free
+
+                if not step_converged:
+                    R_final = self.assembler.assemble_residual(
+                        u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
+                    )
+                    G_final = inv_dt * (M @ (u_next - u_curr)) + theta * R_final
+                    if R_old is not None:
+                        G_final += (1.0 - theta) * R_old
+                    gnorm = float(np.linalg.norm(G_final[free_dofs]))
+                    newton_iters = self.max_newton_iter
+                    step_converged = gnorm <= self.atol or (
+                        ref_norm is not None and gnorm <= self.rtol * ref_norm
+                    )
+
+                step_iterations.append(newton_iters)
+                step_residuals.append(gnorm)
+                status = "converged" if step_converged else "FAILED"
+                _emit_solver_log(
+                    f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g} | "
+                    f"Newton iters = {newton_iters}, ||G|| = {gnorm:.3e} [{status}]",
+                    self.verbose,
+                )
+                if not step_converged:
+                    all_converged = False
+                    if first_failed_step is None:
+                        first_failed_step = step_idx
+                if not step_converged and self.strict_convergence:
+                    self.last_info = TransientInfo(
+                        converged=False,
+                        step_iterations=step_iterations,
+                        step_residuals=step_residuals,
+                        failed_step=step_idx,
+                    )
+                    raise RuntimeError(
+                        f"TransientSolver failed to converge at step {step_idx}/{n_steps} "
+                        f"(t={t_new:.4g}) in {self.max_newton_iter} Newton iterations "
+                        f"(final ||G||={gnorm:.3e})."
                     )
 
             u_curr = u_next
@@ -340,6 +482,12 @@ class TransientSolver:
             if callback is not None:
                 callback(step_idx, float(t_new), u_curr)
 
+        self.last_info = TransientInfo(
+            converged=all_converged,
+            step_iterations=step_iterations,
+            step_residuals=step_residuals,
+            failed_step=first_failed_step,
+        )
         return np.array(times, dtype=np.float64), snapshots
 
 

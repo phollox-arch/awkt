@@ -27,6 +27,31 @@ from awkt.mesh.reference_elements import get_reference_element
 TagIdentifier = Union[int, str]
 
 
+@dataclass(frozen=True)
+class MeshQualityReport:
+    """Element Jacobian and distortion diagnostics returned by ``Geometry.check_quality``.
+
+    Attributes:
+        n_volume_elements: Total number of inspected top-dimensional / manifold elements.
+        min_det_j: Minimum quadrature-point Jacobian determinant (or manifold measure) observed.
+        max_det_j: Maximum quadrature-point Jacobian determinant (or manifold measure) observed.
+        n_inverted: Count of elements with at least one non-positive Jacobian determinant ``<= 0``.
+        inverted_elements: Tuple of ``(block_idx, element_idx)`` pairs for non-positive Jacobians.
+        is_valid: ``True`` when at least one volume element exists and ``n_inverted == 0``.
+    """
+
+    n_volume_elements: int
+    min_det_j: float
+    max_det_j: float
+    n_inverted: int
+    inverted_elements: Tuple[Tuple[int, int], ...] = ()
+
+    @property
+    def is_valid(self) -> bool:
+        """Return True if all inspected elements have strictly positive Jacobian determinants."""
+        return self.n_volume_elements > 0 and self.n_inverted == 0
+
+
 @dataclass
 class ElementBlock:
     """Contiguous block of elements sharing the same topology/cell type.
@@ -65,6 +90,31 @@ class ElementBlock:
     def ref_dim(self) -> int:
         """Topological dimension of this block's reference element."""
         return get_reference_element(self.cell_type).ref_dim
+
+
+@dataclass(frozen=True)
+class MeshQualityReport:
+    """Element Jacobian and distortion diagnostics returned by ``Geometry.check_quality``.
+
+    Attributes:
+        n_volume_elements: Total number of inspected top-dimensional / manifold elements.
+        min_det_j: Minimum quadrature-point Jacobian determinant (or manifold measure) observed.
+        max_det_j: Maximum quadrature-point Jacobian determinant (or manifold measure) observed.
+        n_inverted: Count of elements with at least one non-positive Jacobian determinant ``<= 0``.
+        inverted_elements: Tuple of ``(block_idx, element_idx)`` pairs for non-positive Jacobians.
+        is_valid: ``True`` when at least one volume element exists and ``n_inverted == 0``.
+    """
+
+    n_volume_elements: int
+    min_det_j: float
+    max_det_j: float
+    n_inverted: int
+    inverted_elements: Tuple[Tuple[int, int], ...] = ()
+
+    @property
+    def is_valid(self) -> bool:
+        """Return True if all inspected elements have strictly positive Jacobian determinants."""
+        return self.n_volume_elements > 0 and self.n_inverted == 0
 
 
 @dataclass
@@ -160,3 +210,66 @@ class Geometry:
         if not node_chunks:
             return np.empty(0, dtype=np.int64)
         return np.unique(np.concatenate(node_chunks)).astype(np.int64)
+
+    def check_quality(self, raise_on_inverted: bool = False) -> MeshQualityReport:
+        """Inspect quadrature-point Jacobian determinants across volume blocks for inverted elements.
+
+        For embedded manifold blocks (``ref_dim < spatial_dim``), checks the positive
+        Riemannian metric area/length measure ``sqrt(det(J^T J))``.
+        """
+        from awkt.mesh.quadrature import get_quadrature
+
+        if not self.blocks:
+            report = MeshQualityReport(
+                n_volume_elements=0, min_det_j=0.0, max_det_j=0.0, n_inverted=0, inverted_elements=()
+            )
+            if raise_on_inverted:
+                raise ValueError("Geometry has no element blocks to validate.")
+            return report
+
+        top_dim = self.topological_dim
+        n_checked = 0
+        min_det = float("inf")
+        max_det = float("-inf")
+        bad: List[Tuple[int, int]] = []
+
+        for blk_idx, blk in enumerate(self.blocks):
+            if blk.ref_dim != top_dim or blk.n_elements == 0:
+                continue
+            ref = get_reference_element(blk.cell_type)
+            quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
+            dN_ref = np.asarray(ref.shape_gradients(quad.points), dtype=np.float64)  # (Q, N, r)
+            X_e = self.coords[blk.connectivity]  # (E, N, d)
+            # J_{e,q,d,r} = sum_a X_{e,a,d} * dN_ref_{q,a,r}
+            J = np.einsum("ead,qar->eqdr", X_e, dN_ref)
+            if blk.ref_dim == self.spatial_dim:
+                det_j = np.linalg.det(J)  # (E, Q)
+            else:
+                metric = np.einsum("eqdi,eqdj->eqij", J, J)
+                det_g = np.linalg.det(metric)
+                det_j = np.where(det_g > 0.0, np.sqrt(np.maximum(det_g, 0.0)), det_g)
+
+            n_checked += blk.n_elements
+            min_det = min(min_det, float(np.min(det_j)))
+            max_det = max(max_det, float(np.max(det_j)))
+            bad_eids = np.flatnonzero(np.any(det_j <= 0.0, axis=1))
+            for eid in bad_eids:
+                bad.append((blk_idx, int(eid)))
+
+        if n_checked == 0:
+            min_det = 0.0
+            max_det = 0.0
+
+        report = MeshQualityReport(
+            n_volume_elements=n_checked,
+            min_det_j=min_det,
+            max_det_j=max_det,
+            n_inverted=len(bad),
+            inverted_elements=tuple(bad),
+        )
+        if raise_on_inverted and not report.is_valid:
+            raise ValueError(
+                f"Mesh quality check failed: {report.n_inverted} inverted/degenerate elements "
+                f"(min_det_j={report.min_det_j:.3e}, sample={report.inverted_elements[:5]})."
+            )
+        return report

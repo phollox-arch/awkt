@@ -18,11 +18,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
-from typing import Any, Callable, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Literal, Mapping, Optional, Protocol, Sequence, Tuple, Union, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
 from awkt.mesh.geometry import Geometry, TagIdentifier
+
+
+@runtime_checkable
+class MaterialPropertyProtocol(Protocol):
+    """Typed protocol for space/time/field-dependent material property callables."""
+
+    def __call__(
+        self,
+        fields: Mapping[str, NDArray[np.float64]] = ...,
+        coords: Optional[NDArray[np.float64]] = ...,
+        time: float = ...,
+    ) -> Union[float, int, NDArray[np.float64]]:
+        """Evaluate scalar or tensor material property at quadrature points."""
+        ...
 
 
 PropertyCallable = Callable[..., Union[float, int, NDArray[np.float64]]]

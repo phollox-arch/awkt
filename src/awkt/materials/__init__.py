@@ -22,7 +22,13 @@ from awkt.materials.coolprop import (
     make_coolprop_material,
     two_phase_coolprop_property,
 )
-from awkt.materials.material_db import Material, MaterialDB, PropertyCallable, PropertyValue
+from awkt.materials.material_db import (
+    Material,
+    MaterialDB,
+    MaterialPropertyProtocol,
+    PropertyCallable,
+    PropertyValue,
+)
 from awkt.materials.presets import (
     get_standard_material,
     list_standard_materials,
@@ -33,6 +39,7 @@ __all__ = [
     "AWKT_TO_COOLPROP_PROP",
     "Material",
     "MaterialDB",
+    "MaterialPropertyProtocol",
     "PropertyCallable",
     "PropertyValue",
     "coolprop_property",

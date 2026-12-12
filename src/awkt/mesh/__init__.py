@@ -20,7 +20,7 @@ from awkt.mesh.facets import (
     extract_interior_facets,
     get_cell_facets,
 )
-from awkt.mesh.geometry import ElementBlock, Geometry, TagIdentifier
+from awkt.mesh.geometry import ElementBlock, Geometry, MeshQualityReport, TagIdentifier
 from awkt.mesh.quadrature import (
     QuadratureRule,
     gauss_legendre_1d,
@@ -37,6 +37,7 @@ __all__ = [
     "ElementBlock",
     "FacetBatchData",
     "Geometry",
+    "MeshQualityReport",
     "QuadratureRule",
     "ReferenceElement",
     "TagIdentifier",

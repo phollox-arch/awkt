@@ -14,12 +14,20 @@
 
 """Solver backends and linear, nonlinear, transient, and eigenvalue drivers."""
 
-from awkt.solvers.backends import LinearBackend, PETScBackend, SciPyBackend
+from awkt.solvers.backends import (
+    LinearBackend,
+    PETScBackend,
+    SciPyBackend,
+    SciPyMethod,
+    SciPyPreconditioner,
+)
 from awkt.solvers.problem import (
     EigenSolver,
+    LinearStaticInfo,
     LinearStaticSolver,
     NewtonInfo,
     NewtonRaphsonSolver,
+    TransientInfo,
     TransientSolver,
 )
 from awkt.solvers.segregated import SegregatedCoupledSolver, SegregatedInfo
@@ -27,12 +35,16 @@ from awkt.solvers.segregated import SegregatedCoupledSolver, SegregatedInfo
 __all__ = [
     "EigenSolver",
     "LinearBackend",
+    "LinearStaticInfo",
     "LinearStaticSolver",
     "NewtonInfo",
     "NewtonRaphsonSolver",
     "PETScBackend",
     "SciPyBackend",
+    "SciPyMethod",
+    "SciPyPreconditioner",
     "SegregatedCoupledSolver",
     "SegregatedInfo",
+    "TransientInfo",
     "TransientSolver",
 ]
