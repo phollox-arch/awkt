@@ -20,6 +20,7 @@ from awkt.weak_forms.diffusion import ConvectionDiffusionForm, DiffusionForm
 from awkt.weak_forms.elasticity import LinearElasticityForm, ThermoElasticityForm
 from awkt.weak_forms.euler import IncompressibleEulerForm
 from awkt.weak_forms.navier_stokes import IncompressibleNavierStokesForm
+from awkt.weak_forms.rotating import MRFEulerForm, MRFNavierStokesForm
 from awkt.weak_forms.tensor_transport import (
     TensorBoundaryFluxForm,
     TensorTransportVolumeForm,
@@ -38,6 +39,8 @@ __all__ = [
     "IncompressibleNavierStokesForm",
     "LinearElasticityForm",
     "LowMachBoilingFlowForm",
+    "MRFEulerForm",
+    "MRFNavierStokesForm",
     "NeumannFluxForm",
     "RobinBCForm",
     "TensorBoundaryFluxForm",

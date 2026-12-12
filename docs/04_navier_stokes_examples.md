@@ -1,13 +1,23 @@
 # Examples: Steady & Transient Incompressible Navier–Stokes
 
-AWKT includes four laminar incompressible Navier–Stokes examples under [`examples/`](../examples):
+AWKT includes five laminar incompressible Navier–Stokes examples under [`examples/`](../examples):
 
 1. [`lid_driven_cavity.py`](../examples/lid_driven_cavity.py) — steady 2D lid-driven cavity (`Re = 100`)
 2. [`backward_facing_step.py`](../examples/backward_facing_step.py) — steady 2D 1:2 backward-facing step (`Re = 100`)
 3. [`cylinder_flow_steady.py`](../examples/cylinder_flow_steady.py) — steady 2D eccentric cylinder in a long channel (`Re_D = 20`)
 4. [`cylinder_flow_transient.py`](../examples/cylinder_flow_transient.py) — transient 2D Von Kármán vortex street (`Re_D = 100`)
+5. [`pump_6blades_steady_mrf.py`](../examples/pump_6blades_steady_mrf.py) — steady 2D 6-blade centrifugal pump (Multiple Reference Frames)
 
-All four use `IncompressibleNavierStokesForm("v", "p", ...)` with SUPG/PSPG/LSIC stabilization and export `.vtu` / `.pvd` files for ParaView.
+The first four use `IncompressibleNavierStokesForm("v", "p", ...)` and the pump combines `MRFNavierStokesForm` (`rotor_zone`) with `IncompressibleNavierStokesForm` (`stator_zone`), all using SUPG/PSPG/LSIC stabilization and exporting `.vtu` / `.pvd` files for ParaView.
+
+---
+
+## Laminar / Low-Reynolds Regime Scope
+
+All five Navier–Stokes examples below operate intentionally in the **low-Reynolds, purely laminar regime** (`Re ≈ 20` to `Re ≈ 132`):
+
+- Every example solves the constant-viscosity incompressible Navier–Stokes equations directly (`2 μ ε(v)`) with **no turbulence model** (no RANS, LES, or eddy-viscosity closure).
+- Flow speeds and viscosities are chosen so unsteady wake shedding (`Re_D = 100` behind the cylinder) and impeller pumping (`Re_tip ≈ 132` in the 6-blade pump) remain laminar and well-resolved by the mesh and stabilization without turbulence modeling.
 
 ---
 
@@ -62,3 +72,17 @@ python examples/cylinder_flow_transient.py
 ```
 
 Monitors vertical wake velocity `v_y` at `(0.65, 0.20)` m (oscillating between `-0.0931` and `0.1059` m/s as periodic vortex shedding develops) and writes `67` `.vtu` snapshots alongside `examples/results/cylinder_transient/cylinder_transient.pvd` for ParaView animation.
+
+---
+
+## 5. Steady 6-Blade Centrifugal Pump (`pump_6blades_steady_mrf.py`)
+
+- **Domain**: Conformal 2-zone `gmsh` triangle mesh (`3609` nodes) around 6 straight radial impeller blades (`r ∈ [0.045, 0.115]` m) inside a rotating `rotor_zone` disk (`r <= 0.13` m) coupled across matching interface nodes to a static `stator_zone` volute casing (`R = 0.18` m) and tangential discharge nozzle (`x <= 0.32` m).
+- **Fluid & Physics**: `rho = 1.0 kg/m³`, `mu = 0.005 Pa·s`. `MRFNavierStokesForm` solves steady rotating-frame momentum in continuous absolute `(v, p)` on `rotor_zone` at `omega = 25.0 rad/s` (`Re_tip ≈ 132`), while `IncompressibleNavierStokesForm` solves stationary flow on `stator_zone`.
+- **Boundary conditions**: Radial suction inflow (`u_r = 0.15 m/s`) at `inlet` (`r = 0.03` m), rigid blade speed `v = omega × r` via `rotor_wf.frame_velocity` on `blades`, no-slip `v = (0, 0)` on `casing`, and `p = 0` Pa on `outlet`.
+
+```bash
+PYTHONPATH=.:src .venv/bin/python examples/pump_6blades_steady_mrf.py
+```
+
+Converges in 5 Newton iterations (`||R|| = 8.890e-15`), producing a positive pressure rise (`Inlet mean p = -2.7284 Pa`, `Pump head dP = 2.7284 Pa`, `Max speed |v| = 2.8767 m/s`), and exports `velocity`, `pressure`, and `speed` to `examples/results/pump_6blades_steady_mrf/pump_6blades_steady_mrf.vtu`.

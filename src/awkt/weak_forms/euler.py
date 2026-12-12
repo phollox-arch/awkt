@@ -119,6 +119,21 @@ class IncompressibleEulerForm(WeakForm):
         """Return dynamic viscosity ``mu`` of shape ``(E, Q)``, or ``None`` for inviscid Euler."""
         return None
 
+    def _eval_frame_kinematics(
+        self, ctx: ElementEvalContext
+    ) -> Optional[Tuple[NDArray[np.float64], Optional[NDArray[np.float64]]]]:
+        """Internal hook for rotating/moving-frame (MRF/ALE) kinematics.
+
+        Subclasses (such as Steady MRF now or future Transient ALE) may override
+        this to return ``(u_frame, omega_tensor)`` where:
+        - ``u_frame`` has shape ``(E, Q, d)``: local frame/mesh velocity so
+          convective transport uses relative velocity ``v - u_frame``.
+        - ``omega_tensor`` (optional) has shape ``(d, d)`` or ``(E, Q, d, d)``:
+          skew-symmetric frame spin tensor ``W`` satisfying ``(W @ v)_i = (Omega x v)_i``.
+          Pass ``None`` for pure translational / non-rotating frame motion.
+        """
+        return None
+
     def _stabilization_params(
         self,
         ctx: ElementEvalContext,
@@ -182,11 +197,28 @@ class IncompressibleEulerForm(WeakForm):
         p = ctx.field_values[self.pres_field]  # (E, Q)
         grad_p = ctx.field_gradients[self.pres_field]  # (E, Q, d)
 
+        frame = self._eval_frame_kinematics(ctx)
+        if frame is not None:
+            u_frame, omega_raw = frame
+            v_conv = v - np.asarray(u_frame, dtype=np.float64)
+            W_omega = (
+                np.broadcast_to(np.asarray(omega_raw, dtype=np.float64), (E, _Q, d, d))
+                if omega_raw is not None
+                else None
+            )
+        else:
+            v_conv = v
+            W_omega = None
+
         rho, bf = self._eval_rho_and_force(ctx)
         mu = self._eval_mu(ctx)
-        conv = np.einsum("eqj,eqij->eqi", v, grad_v)  # (E, Q, d)
+        conv = np.einsum("eqj,eqij->eqi", v_conv, grad_v)  # (E, Q, d)
         div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
         r_m = rho[..., None] * conv + grad_p - bf
+        coriolis: Optional[NDArray[np.float64]] = None
+        if W_omega is not None:
+            coriolis = np.einsum("eqij,eqj->eqi", W_omega, v)
+            r_m = r_m + rho[..., None] * coriolis
         inv_dt = (
             1.0 / ctx.dt
             if (ctx.dt is not None and ctx.dt > 0.0 and self.vel_field in ctx.field_values_prev)
@@ -197,6 +229,8 @@ class IncompressibleEulerForm(WeakForm):
             r_m = r_m + (rho * inv_dt)[..., None] * (v - v_prev)
 
         Re_v = np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, conv, ctx.jxw)
+        if coriolis is not None:
+            Re_v += np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, coriolis, ctx.jxw)
         Re_v -= np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw)
         Re_v -= np.einsum("eqai,eq,eq->eai", ctx.grad_N, p, ctx.jxw)
         if mu is not None:
@@ -212,13 +246,15 @@ class IncompressibleEulerForm(WeakForm):
         K_pv = np.zeros((E, N, N, d), dtype=np.float64) if compute_jacobian else None
         K_pp = np.zeros((E, N, N), dtype=np.float64) if compute_jacobian else None
 
-        v_dot_gN = np.einsum("eqk,eqbk->eqb", v, ctx.grad_N)
+        v_dot_gN = np.einsum("eqk,eqbk->eqb", v_conv, ctx.grad_N)
         if compute_jacobian:
             assert K_vv is not None and K_vp is not None and K_pv is not None and K_pp is not None
             k_adv_diag = np.einsum("qa,eq,eqb,eq->eab", ctx.N, rho, v_dot_gN, ctx.jxw)
             for i in range(d):
                 K_vv[:, :, i, :, i] += k_adv_diag
             K_vv += np.einsum("qa,eq,eqij,qb,eq->eaibj", ctx.N, rho, grad_v, ctx.N, ctx.jxw)
+            if W_omega is not None:
+                K_vv += np.einsum("qa,eq,eqij,qb,eq->eaibj", ctx.N, rho, W_omega, ctx.N, ctx.jxw)
             if mu is not None:
                 k_visc_diag = np.einsum("eq,eqaj,eqbj,eq->eab", mu, ctx.grad_N, ctx.grad_N, ctx.jxw)
                 for i in range(d):
@@ -231,7 +267,7 @@ class IncompressibleEulerForm(WeakForm):
 
         if self.stabilization:
             tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic = self._stabilization_params(
-                ctx, v, rho, mu
+                ctx, v_conv, rho, mu
             )
 
             if self.supg_scale != 0.0:
@@ -256,6 +292,10 @@ class IncompressibleEulerForm(WeakForm):
                     K_vv += np.einsum(
                         "eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, grad_v, ctx.N, ctx.jxw
                     )
+                    if W_omega is not None:
+                        K_vv += np.einsum(
+                            "eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, W_omega, ctx.N, ctx.jxw
+                        )
                     K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, ctx.grad_N, ctx.jxw)
 
             if self.pspg_scale != 0.0:
@@ -270,6 +310,8 @@ class IncompressibleEulerForm(WeakForm):
                     K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, ctx.grad_N, v_dot_gN, ctx.jxw)
                     gN_gradv = np.einsum("eqai,eqij->eqaj", ctx.grad_N, grad_v)
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
+                    if W_omega is not None:
+                        K_pv += np.einsum("eq,eqai,eqij,qb,eq->eabj", tau_pspg, ctx.grad_N, W_omega, ctx.N, ctx.jxw)
                     if inv_dt > 0.0:
                         K_pv += inv_dt * np.einsum(
                             "eq,eqaj,qb,eq->eabj", tau_pspg, ctx.grad_N, ctx.N, ctx.jxw
