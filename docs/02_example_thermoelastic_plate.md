@@ -28,11 +28,11 @@ Note that `steel` introduces nonlinearity through temperature-dependent thermal 
 
 ## Weak Forms & Boundary Conditions
 
-- **Domain physics**: `ThermoElasticityForm("u", "T", domains=("left_steel", "right_alum"), plane_stress=True)` couples plane-stress mechanical equilibrium (with thermal strain $\varepsilon_{\text{th}} = \alpha (T - T_{\text{ref}}) \mathbf{I}$) and steady heat conduction $-\nabla \cdot (k \nabla T) = Q$.
+- **Domain physics**: `ThermoElasticityForm("u", "T", domains=("left_steel", "right_alum"), plane_stress=True)` couples plane-stress mechanical equilibrium (with thermal strain `eps_th = alpha * (T - T_ref) * I`) and steady heat conduction `-div(k grad(T)) = Q`.
 - **Boundary conditions**:
   - `left` (`x = 0`): clamped displacement `u = (0, 0)` m and fixed temperature `T = 350.0` K (`DirichletBC`).
   - `right` (`x = 2`) & `top` (`y = 1`): convective cooling via `RobinBCForm` with `h = 500.0` W/(m²·K) and `u_inf = 300.0` K; mechanically traction-free.
-  - `bottom` (`y = 0`): no boundary form assigned, so it is thermally insulated ($\partial T / \partial y = 0$) and traction-free.
+  - `bottom` (`y = 0`): no boundary form assigned, so it is thermally insulated (`dT/dy = 0`) and traction-free.
 
 ## Running & Expected Output
 
