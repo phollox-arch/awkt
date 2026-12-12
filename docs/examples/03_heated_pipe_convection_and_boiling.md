@@ -99,6 +99,21 @@ Observed output (`60 x 10` mesh, CoolProp 8.1.0 `Water` at `1 atm`):
 
 ---
 
+## Performance Note: `mode="optimized"` (Default) vs. `mode="verbose"`
+
+By default (`mode="optimized"`), `add_coolprop_boiling_material`, `EnthalpyTransportForm`, and `LowMachBoilingFlowForm` use lazy PCHIP/bilinear property table caching and trimmed weak-form derivative passes (skipping Jacobian-only sensitivities on residual checks and using forward differences on secondary transport derivatives while keeping central `d²rho/dh²` for Newton convergence).
+
+Passing `mode="verbose"` restores direct per-batch `CoolProp.PropsSI` calls and full central finite-difference property derivatives on every quadrature batch — exact against CoolProp's `HEOS` `(H, P) → (T, ρ)` flash solver at every point, at substantially higher runtime. Side-by-side timings observed with CoolProp 8.1.0 `Water` at `1 atm`:
+
+| Benchmark (`examples/`) | `mode="optimized"` (Default) | `mode="verbose"` | Agreement (`opt` vs `verbose`) |
+| --- | --- | --- | --- |
+| **Model 2 (`pipe_boiling_enthalpy.py`, `80 x 12`)** | `0.22 s` (**~102× faster**) | `22.17 s` (`H_max = 4.8052e+06 J/kg`, `T_max = 1338.25 K`) | `H_max = 4.8052e+06 J/kg`, `T_max = 1338.25 K` |
+| **Model 3 (`pipe_boiling_coupled.py`, `60 x 10`)** | `2.25 s` (**~187× faster**) | `420.11 s` (`7m 0s`, `T_max = 796.57 K`, `V_max = 13.9106 m/s`, `ΔP = 35.862 Pa`) | `T_max = 797.13 K`, `V_max = 13.9184 m/s`, `ΔP = 35.872 Pa` (`< 0.1%` diff) |
+
+Pass `mode="verbose"` explicitly if you want zero table interpolation and full pointwise `PropsSI` checks for verification.
+
+---
+
 ## Visualizing Boiling & Phase Change in ParaView
 
 1. Open the exported `.vtu` file and click **Apply**.

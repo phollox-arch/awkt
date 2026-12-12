@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple
+from typing import Literal, Optional, Sequence, Tuple
 import numpy as np
 from numpy.typing import NDArray
 
@@ -24,16 +24,30 @@ from awkt.mesh.geometry import TagIdentifier
 from awkt.weak_forms.base import ElementEvalContext, WeakForm
 from awkt.weak_forms.euler import IncompressibleEulerForm
 
+ThermalEvalMode = Literal["verbose", "optimized"]
+
+
+def _validate_eval_mode(mode: str) -> ThermalEvalMode:
+    """Validate thermal evaluation mode (``'verbose'`` or ``'optimized'``)."""
+    if mode not in ("verbose", "optimized"):
+        raise ValueError(f"Unknown mode {mode!r}; expected 'verbose' or 'optimized'.")
+    return mode  # type: ignore[return-value]
+
 
 def _eval_enthalpy_diffusivity(
     ctx: ElementEvalContext,
     enthalpy_field: str,
     min_diffusivity: float,
+    compute_derivative: bool = True,
+    mode: ThermalEvalMode = "optimized",
 ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Return effective enthalpy diffusivity ``alpha_h = k * (dT/dh)`` and ``d(alpha_h)/dh``."""
-    k = ctx.material.evaluate(
-        "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
-    )
+    h_base = ctx.field_values[enthalpy_field]
+
+    if mode == "verbose":
+        _ = ctx.material.evaluate(
+            "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
+        )
 
     def _alpha_at(h_vals: NDArray[np.float64]) -> NDArray[np.float64]:
         """Compute ``max(k * max(dT/dh, 0), min_diffusivity)`` at shifted enthalpy ``h_vals``."""
@@ -43,16 +57,28 @@ def _eval_enthalpy_diffusivity(
             "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_loc, coords=ctx.coords, time=ctx.time, default=0.0
         )
         if ctx.material.has("T"):
-            dT_dh = ctx.material.evaluate_derivative(
-                "T",
-                wrt_field=enthalpy_field,
-                n_elem=ctx.n_elem,
-                n_qp=ctx.n_qp,
-                fields=f_loc,
-                coords=ctx.coords,
-                time=ctx.time,
-                eps=1e-4,
-            )
+            if mode == "verbose":
+                dT_dh = ctx.material.evaluate_derivative(
+                    "T",
+                    wrt_field=enthalpy_field,
+                    n_elem=ctx.n_elem,
+                    n_qp=ctx.n_qp,
+                    fields=f_loc,
+                    coords=ctx.coords,
+                    time=ctx.time,
+                    eps=1e-4,
+                )
+            else:
+                dh = np.maximum(1e-4 * np.abs(h_vals), 1e-2)
+                f_fwd = dict(f_loc)
+                f_fwd[enthalpy_field] = h_vals + dh
+                t0 = ctx.material.evaluate(
+                    "T", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_loc, coords=ctx.coords, time=ctx.time
+                )
+                t1 = ctx.material.evaluate(
+                    "T", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_fwd, coords=ctx.coords, time=ctx.time
+                )
+                dT_dh = (t1 - t0) / dh
             inv_cp = np.maximum(dT_dh, 0.0)
         else:
             cp_loc = ctx.material.evaluate(
@@ -67,13 +93,20 @@ def _eval_enthalpy_diffusivity(
             inv_cp = 1.0 / np.maximum(cp_loc, 1e-12)
         return np.maximum(k_loc * inv_cp, min_diffusivity)
 
-    h_base = ctx.field_values[enthalpy_field]
     alpha_h = _alpha_at(h_base)
-    if ctx.material.has("T") or ctx.material.is_field_dependent("k") or ctx.material.is_field_dependent("cp"):
-        step = np.maximum(1e-4 * np.abs(h_base), 1e-2)
-        d_alpha_dh = (_alpha_at(h_base + step) - _alpha_at(h_base - step)) / (2.0 * step)
+    needs_deriv = ctx.material.has("T") or ctx.material.is_field_dependent("k") or ctx.material.is_field_dependent("cp")
+    if mode == "verbose":
+        if needs_deriv:
+            step = np.maximum(1e-4 * np.abs(h_base), 1e-2)
+            d_alpha_dh = (_alpha_at(h_base + step) - _alpha_at(h_base - step)) / (2.0 * step)
+        else:
+            d_alpha_dh = np.zeros_like(alpha_h)
     else:
-        d_alpha_dh = np.zeros_like(alpha_h)
+        if compute_derivative and needs_deriv:
+            step = np.maximum(1e-4 * np.abs(h_base), 1e-2)
+            d_alpha_dh = (_alpha_at(h_base + step) - alpha_h) / step
+        else:
+            d_alpha_dh = np.zeros_like(alpha_h)
     return alpha_h, d_alpha_dh
 
 
@@ -145,6 +178,7 @@ class EnthalpyTransportForm(WeakForm):
         supg_scale: float = 1.0,
         min_diffusivity: float = 1e-8,
         quadrature_order: Optional[int] = None,
+        mode: ThermalEvalMode = "optimized",
     ) -> None:
         """Initialize steady enthalpy transport weak form."""
         super().__init__(
@@ -159,6 +193,7 @@ class EnthalpyTransportForm(WeakForm):
         self.supg = bool(supg)
         self.supg_scale = float(supg_scale)
         self.min_diffusivity = float(min_diffusivity)
+        self.mode: ThermalEvalMode = _validate_eval_mode(mode)
 
     def _assemble_blocks(
         self, ctx: ElementEvalContext, compute_jacobian: bool
@@ -169,7 +204,13 @@ class EnthalpyTransportForm(WeakForm):
 
         grad_h = ctx.field_gradients[self.enthalpy_field]  # (E, Q, d)
         G = _eval_mass_flux(ctx)  # (E, Q, d)
-        alpha_h, d_alpha_dh = _eval_enthalpy_diffusivity(ctx, self.enthalpy_field, self.min_diffusivity)
+        alpha_h, d_alpha_dh = _eval_enthalpy_diffusivity(
+            ctx,
+            self.enthalpy_field,
+            self.min_diffusivity,
+            compute_derivative=compute_jacobian,
+            mode=self.mode,
+        )
         Q_src = ctx.material.evaluate(
             "Q", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
         )
@@ -251,6 +292,7 @@ class LowMachBoilingFlowForm(WeakForm):
         v_ref: float = 1e-6,
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
+        mode: ThermalEvalMode = "optimized",
     ) -> None:
         """Initialize coupled low-Mach variable-density Navier-Stokes + enthalpy weak form."""
         super().__init__(
@@ -272,6 +314,7 @@ class LowMachBoilingFlowForm(WeakForm):
         self.min_diffusivity = float(min_diffusivity)
         self.v_ref = float(v_ref)
         self.pressure_penalty = float(pressure_penalty)
+        self.mode: ThermalEvalMode = _validate_eval_mode(mode)
         self._flow_helper = IncompressibleEulerForm(
             vel_field=vel_field,
             pres_field=pres_field,
@@ -285,7 +328,7 @@ class LowMachBoilingFlowForm(WeakForm):
         )
 
     def _eval_thermo_props(
-        self, ctx: ElementEvalContext
+        self, ctx: ElementEvalContext, compute_jacobian: bool = True
     ) -> Tuple[
         NDArray[np.float64],
         NDArray[np.float64],
@@ -296,7 +339,7 @@ class LowMachBoilingFlowForm(WeakForm):
         NDArray[np.float64],
         NDArray[np.float64],
     ]:
-        """Evaluate ``(rho, drho_dh, d2rho_dh2, mu, dmu_dh, alpha_h, d_alpha_dh, bf, Q)``."""
+        """Evaluate ``(rho, drho_dh, d2rho_dh2, mu, dmu_dh, alpha_h, d_alpha_dh, bf)``."""
         h_vals = ctx.field_values[self.enthalpy_field]
         rho = ctx.material.evaluate(
             "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
@@ -305,39 +348,57 @@ class LowMachBoilingFlowForm(WeakForm):
             "mu", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
         )
 
+        step = np.maximum(1e-4 * np.abs(h_vals), 1e-2)
         if ctx.material.is_field_dependent("rho"):
-            step = np.maximum(1e-4 * np.abs(h_vals), 1e-2)
             f_p = dict(ctx.field_values)
-            f_m = dict(ctx.field_values)
             f_p[self.enthalpy_field] = h_vals + step
-            f_m[self.enthalpy_field] = h_vals - step
             rho_p = ctx.material.evaluate(
                 "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_p, coords=ctx.coords, time=ctx.time
             )
-            rho_m = ctx.material.evaluate(
-                "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_m, coords=ctx.coords, time=ctx.time
-            )
-            drho_dh = (rho_p - rho_m) / (2.0 * step)
-            d2rho_dh2 = (rho_p - 2.0 * rho + rho_m) / (step * step)
+            if self.mode == "verbose" or compute_jacobian:
+                f_m = dict(ctx.field_values)
+                f_m[self.enthalpy_field] = h_vals - step
+                rho_m = ctx.material.evaluate(
+                    "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_m, coords=ctx.coords, time=ctx.time
+                )
+                drho_dh = (rho_p - rho_m) / (2.0 * step)
+                d2rho_dh2 = (rho_p - 2.0 * rho + rho_m) / (step * step)
+            else:
+                drho_dh = (rho_p - rho) / step
+                d2rho_dh2 = np.zeros_like(rho)
         else:
             drho_dh = np.zeros_like(rho)
             d2rho_dh2 = np.zeros_like(rho)
 
-        if ctx.material.is_field_dependent("mu"):
-            dmu_dh = ctx.material.evaluate_derivative(
-                "mu",
-                wrt_field=self.enthalpy_field,
-                n_elem=ctx.n_elem,
-                n_qp=ctx.n_qp,
-                fields=ctx.field_values,
-                coords=ctx.coords,
-                time=ctx.time,
-                eps=1e-4,
-            )
+        if ctx.material.is_field_dependent("mu") and (self.mode == "verbose" or compute_jacobian):
+            if self.mode == "verbose":
+                dmu_dh = ctx.material.evaluate_derivative(
+                    "mu",
+                    wrt_field=self.enthalpy_field,
+                    n_elem=ctx.n_elem,
+                    n_qp=ctx.n_qp,
+                    fields=ctx.field_values,
+                    coords=ctx.coords,
+                    time=ctx.time,
+                    eps=1e-4,
+                )
+            else:
+                f_p = dict(ctx.field_values)
+                f_p[self.enthalpy_field] = h_vals + step
+                mu_p = ctx.material.evaluate(
+                    "mu", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=f_p, coords=ctx.coords, time=ctx.time
+                )
+                dmu_dh = (mu_p - mu) / step
         else:
             dmu_dh = np.zeros_like(mu)
 
-        alpha_h, d_alpha_dh = _eval_enthalpy_diffusivity(ctx, self.enthalpy_field, self.min_diffusivity)
+        alpha_h, d_alpha_dh = _eval_enthalpy_diffusivity(
+            ctx,
+            self.enthalpy_field,
+            self.min_diffusivity,
+            compute_derivative=compute_jacobian,
+            mode=self.mode,
+        )
         return rho, drho_dh, d2rho_dh2, mu, dmu_dh, alpha_h, d_alpha_dh, self._flow_helper._eval_rho_and_force(ctx)[1]
 
     def _assemble_blocks(
@@ -359,7 +420,9 @@ class LowMachBoilingFlowForm(WeakForm):
         grad_p = ctx.field_gradients[self.pres_field]
         grad_h = ctx.field_gradients[self.enthalpy_field]
 
-        rho, drho_dh, d2rho_dh2, mu, dmu_dh, alpha_h, d_alpha_dh, bf = self._eval_thermo_props(ctx)
+        rho, drho_dh, d2rho_dh2, mu, dmu_dh, alpha_h, d_alpha_dh, bf = self._eval_thermo_props(
+            ctx, compute_jacobian=compute_jacobian
+        )
         Q_src = ctx.material.evaluate(
             "Q", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
         )

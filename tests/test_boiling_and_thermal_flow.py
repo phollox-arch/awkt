@@ -267,3 +267,91 @@ def test_low_mach_boiling_flow_path_b_coupled_pipe(monkeypatch: pytest.MonkeyPat
     # Thermal expansion across boiling must accelerate the outlet velocity well above inlet velocity
     v_in_max = v_inlet(geom.coords)[:, 0].max()
     assert v_sol[:, 0].max() > 10.0 * v_in_max
+
+
+def test_thermal_flow_optimized_default_and_verbose_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default mode is 'optimized'; 'verbose' runs uncached PropsSI calls for full EOS fidelity."""
+    _install_mock_water_coolprop(monkeypatch, smooth_rho_jump=True)
+
+    # 1. Verify defaults and validation
+    wf_a_def = EnthalpyTransportForm("h", domains=("domain",))
+    wf_b_def = LowMachBoilingFlowForm("v", "p", "h", domains=("domain",))
+    assert wf_a_def.mode == "optimized"
+    assert wf_b_def.mode == "optimized"
+    mdb_check = MaterialDB()
+    assert mdb_check.add_coolprop_material("Water").metadata["mode"] == "optimized"
+    assert mdb_check.add_coolprop_boiling_material("Water").metadata["mode"] == "optimized"
+
+    with pytest.raises(ValueError, match="Unknown mode"):
+        EnthalpyTransportForm("h", domains=("domain",), mode="fast")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Unknown mode"):
+        LowMachBoilingFlowForm("v", "p", "h", domains=("domain",), mode="fast")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Unknown mode"):
+        mdb_check.add_coolprop_boiling_material("Water", mode="fast")  # type: ignore[arg-type]
+
+    # 2. Wrap mock PropsSI to count invocations in verbose vs optimized solves
+    import CoolProp.CoolProp as cp_sub
+
+    orig_props_si = cp_sub.PropsSI
+    call_counter = {"n": 0}
+
+    def counting_props_si(*args, **kwargs):
+        """Count PropsSI queries forwarded to the underlying mock."""
+        call_counter["n"] += 1
+        return orig_props_si(*args, **kwargs)
+
+    monkeypatch.setattr(cp_sub, "PropsSI", counting_props_si)
+
+    geom = make_unit_square_mesh(nx=10, ny=3, cell_type="quad4")
+    geom.coords[:, 0] *= 2.0
+    geom.coords[:, 1] *= 0.1
+    h_in, u_in = 4.05e5, 0.015
+
+    def v_inlet(coords: np.ndarray, t: float = 0.0) -> np.ndarray:
+        """Parabolic liquid inflow."""
+        y = coords[:, 1]
+        return np.column_stack((6.0 * u_in * y * (0.1 - y) / 0.01, np.zeros_like(y)))
+
+    solutions: dict[str, tuple[int, np.ndarray, np.ndarray]] = {}
+    for mode in ("verbose", "optimized"):
+        call_counter["n"] = 0
+        mdb = MaterialDB()
+        mat = mdb.add_coolprop_boiling_material(
+            "Water",
+            pres_field="p",
+            default_enthalpy=h_in,
+            default_pressure=101325.0,
+            pressure_offset=101325.0,
+            enthalpy_smoothing=1.5e4,
+            mode=mode,  # type: ignore[arg-type]
+        )
+        wf = LowMachBoilingFlowForm(
+            "v", "p", "h", domains=("domain",), stabilization=True, min_diffusivity=1e-2, mode=mode  # type: ignore[arg-type]
+        )
+        mdb.assign("domain", wf, mat.name)
+        dm = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("h", 1)])
+        bcs = [
+            DirichletBC("v", boundaries=("left",), value=v_inlet),
+            DirichletBC("v", boundaries=("bottom", "top"), value=[0.0, 0.0]),
+            DirichletBC("p", boundaries=("right",), value=0.0),
+            DirichletBC("h", boundaries=("left",), value=h_in),
+        ]
+        sol = np.zeros(dm.n_dofs)
+        dm.insert_field(sol, "v", v_inlet(geom.coords))
+        sol[dm.field_slices["h"]] = h_in
+        wall_bc = NeumannFluxForm(
+            "h",
+            domains=("bottom", "top"),
+            flux=lambda c, t=0.0: 4.5e5 * np.sin(np.pi * c[..., 0] / 2.0) ** 2,
+        )
+        asm = Assembler(geom, dm, mdb, [wf, wall_bc])
+        sol = NewtonRaphsonSolver(asm, rtol=1e-7, atol=1e-4, max_iter=35, line_search=True, verbose=False).solve(
+            bcs=bcs, u0=sol
+        )
+        solutions[mode] = (call_counter["n"], dm.extract_field(sol, "h"), dm.extract_field(sol, "v"))
+
+    n_verb, h_verb, v_verb = solutions["verbose"]
+    n_opt, h_opt, v_opt = solutions["optimized"]
+    assert n_opt < 0.25 * n_verb
+    assert np.allclose(h_opt, h_verb, rtol=5e-3)
+    assert np.allclose(v_opt[:, 0], v_verb[:, 0], rtol=2e-2, atol=1e-3)

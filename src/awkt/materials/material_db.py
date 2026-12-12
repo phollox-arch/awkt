@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
@@ -202,6 +202,7 @@ class MaterialDB:
         default_temperature: float = 293.15,
         default_pressure: float = 101325.0,
         backend: Optional[str] = None,
+        mode: Literal["verbose", "optimized"] = "optimized",
     ) -> Material:
         """Create and register a CoolProp-backed ``Material`` in this ``MaterialDB``."""
         from awkt.materials.coolprop import make_coolprop_material
@@ -215,6 +216,7 @@ class MaterialDB:
             default_temperature=default_temperature,
             default_pressure=default_pressure,
             backend=backend,
+            mode=mode,
         )
         return self.add_material(mat)
 
@@ -229,6 +231,7 @@ class MaterialDB:
         pressure_offset: float = 0.0,
         backend: Optional[str] = None,
         enthalpy_smoothing: float = 0.0,
+        mode: Literal["verbose", "optimized"] = "optimized",
     ) -> Material:
         """Create and register a two-phase ``(H, P)`` CoolProp ``Material`` for boiling flows."""
         from awkt.materials.coolprop import make_coolprop_boiling_material
@@ -243,6 +246,7 @@ class MaterialDB:
             pressure_offset=pressure_offset,
             backend=backend,
             enthalpy_smoothing=enthalpy_smoothing,
+            mode=mode,
         )
         return self.add_material(mat)
 

@@ -1,12 +1,27 @@
 <div align="center">
-  <img src="awkt_logo.png" alt="AWKT logo" width="200">
   <h1>AWKT: Accelerated Weak-form Kernel Toolkit</h1>
-  <p><i>Aguacate</i> is good.</p>
+  <img src="./assets/awkt_logo.svg" alt="AWKT logo" width="200">
+  <p><i>Aguacate</i> is good for everyone.</p>
 </div>
 
 # AWKT
 
-**AWKT** is a modular Python finite element solver for coupled multiphysics problems, featuring:
+**AWKT** is a modular Python finite element solver for coupled multiphysics problems. Key capabilities include:
+
+- Extensible and modular design (easy to add new solvers, materials, etc.)
+- Flexible geometry and unstructured mesh support (Gmsh integration)
+- High performance through Numba acceleration
+- Support for both linear and nonlinear problems
+- Scalable solver support via SciPy and PETSc
+
+## Why "AWKT"?
+
+**AWKT** is a phonetic, *technically-sounding* way of saying *Aguacate*—Spanish for avocado—because avocados are good for everyone.
+
+As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its accelerated flexible andindependent kernels, alongside a weak-form-driven multiphysics architecture.
+
+
+# Features
 
 - **Mesh & Geometry (`awkt.mesh`)**: 1D/2D/3D linear and quadratic Lagrange elements (`line2`/`line3`, `tri3`/`tri6`, `quad4`/`quad8`/`quad9`, `tet4`/`tet10`, `hex8`/`hex20`/`hex27`), extensible `ReferenceElement` and `QuadratureRule` abstractions (ready for spectral/GLL elements), and Gmsh physical tag support.
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), constant tensors, field-dependent properties (e.g. `k(T)`), and `CoolProp`-backed thermodynamic/transport properties.
@@ -29,8 +44,16 @@ source .venv/bin/activate
 pytest
 ```
 
-## Why "AWKT"?
+## Roadmap: features still to be included
 
-**AWKT** is a phonetic, technical way to say *Aguacate*—Spanish for avocado—because avocados are good for everyone.
+- Spectral elements (GLL/Gauss-Lobatto-Legendre)
+- Discontinuous Galerkin (DG) method for transport equations
+- Solution-driven adaptive mesh refinement (AMR) for shocks, steep gradients, error control, etc.
+- Dynamic remeshing for moving or deforming geometries
+- Turbulence modeling (RANS such as k-ω SST / Spalart–Allmaras, and LES)
+- IMEX / operator-splitting time integration (mixed implicit/explicit and fractional-step NS schemes)
+- General N-phase multiphase flows (volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & porous Darcy–Brinkman coupling)
+- Interface tracking & coupled poro-viscoelasticity (VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage)
+- Reacting flows & chemical kinetics (multi-species transport, stoichiometric heat release via `chemicals` combustion/reaction data, Arrhenius rates, and optional `Cantera` mechanisms)
 
-As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its Numba-accelerated kernels and weak-form-driven multiphysics architecture.
+
