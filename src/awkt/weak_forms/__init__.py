@@ -47,6 +47,7 @@ from awkt.weak_forms.structural import (
     MindlinShellForm,
     PipeStructuralForm,
     TimoshenkoBeamForm,
+    compute_beam_stresses,
     compute_shell_stress,
 )
 from awkt.weak_forms.tensor_transport import (
@@ -91,6 +92,7 @@ __all__ = [
     "TimoshenkoBeamForm",
     "Waveguide2DForm",
     "WeakForm",
+    "compute_beam_stresses",
     "compute_magnetic_field_2d",
     "compute_microwave_heating",
     "compute_shell_stress",

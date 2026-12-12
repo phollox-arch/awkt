@@ -226,16 +226,27 @@ class TimoshenkoBeamForm(WeakForm):
         Ke += np.einsum("e,eia,eib->eab", GAs_e * L_e, B_s, B_s)
         return Ke
 
+    def _eval_thermal_strain(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Evaluate axial thermal expansion strain ``alpha * delta_T`` (zeros if omitted)."""
+        if not ctx.material.has("alpha"):
+            return np.zeros((ctx.n_elem, ctx.n_qp), dtype=np.float64)
+        kw = dict(n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time)
+        alpha = ctx.material.evaluate("alpha", **kw)
+        if ctx.material.has("delta_T"):
+            dT = ctx.material.evaluate("delta_T", **kw)
+        elif ctx.material.has("T"):
+            T_val = ctx.material.evaluate("T", **kw)
+            T_ref = ctx.material.evaluate("T_ref", **kw, default=0.0)
+            dT = T_val - T_ref
+        else:
+            dT = np.zeros((ctx.n_elem, ctx.n_qp), dtype=np.float64)
+        return alpha * dT
+
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute residual ``K_e u_e - f_ext``."""
+        """Compute residual ``R_int(u) - f_ext``."""
         _EA, _GAs, _EIz, _EIy, _GJ, q_load, _rho = self._eval_beam_params(ctx)
-        Ke = self.compute_element_jacobian(ctx)
         d = ctx.spatial_dim
         n_comp = 3 if d == 2 else 6
-
-        # Extract local nodal DOFs cleanly by reconstructing from qp-evaluated displacement/rotation?
-        # Linear beam residual uses K_e @ u_e, wait: we need nodal vector from field_values at nodes!
-        # Wait: let's evaluate internal stress directly at quadrature & midpoint from ctx.field_values + ctx.field_gradients!
         return self._compute_residual_from_ctx(ctx, q_load, n_comp)
 
     def _compute_residual_from_ctx(
@@ -246,6 +257,7 @@ class TimoshenkoBeamForm(WeakForm):
     ) -> NDArray[np.float64]:
         """Assemble internal beam force residual directly from interpolated fields and gradients."""
         EA, GAs, EI_z, EI_y, GJ, _q, _rho = self._eval_beam_params(ctx)
+        eps_th = self._eval_thermal_strain(ctx)
         B_ab, B_s, _ = self._build_local_B(ctx)
         d = ctx.spatial_dim
         vals = ctx.field_values[self.field_name]  # (E, Q, n_comp)
@@ -257,7 +269,7 @@ class TimoshenkoBeamForm(WeakForm):
         wt = ctx.jxw / np.maximum(w_sum, 1e-30)
 
         if d == 2:
-            eps_a = np.einsum("eqi,eqi->eq", t_vec, grads[:, :, :2])
+            eps_a = np.einsum("eqi,eqi->eq", t_vec, grads[:, :, :2]) - eps_th
             kap_z = grads[:, :, 2]
             stress_ab = np.stack((EA * eps_a, EI_z * kap_z), axis=-1)
             r_int = np.einsum("eqia,eqi,eq->ea", B_ab, stress_ab, ctx.jxw)
@@ -274,7 +286,7 @@ class TimoshenkoBeamForm(WeakForm):
             e1 = t_vec
             e2 = n_vec
             e3 = np.cross(e1, e2)
-            eps_a = np.einsum("eqi,eqi->eq", e1, grads[:, :, :3])
+            eps_a = np.einsum("eqi,eqi->eq", e1, grads[:, :, :3]) - eps_th
             phi_p = np.einsum("eqi,eqi->eq", e1, grads[:, :, 3:6])
             kap_2 = np.einsum("eqi,eqi->eq", e2, grads[:, :, 3:6])
             kap_3 = np.einsum("eqi,eqi->eq", e3, grads[:, :, 3:6])
@@ -753,3 +765,142 @@ def compute_shell_stress(
     sig_m_nodal[active] = mem_acc[active] / lump[active, None]
     vm_nodal[active] = vm_acc[active] / lump[active]
     return {"membrane_stress": sig_m_nodal, "von_mises": vm_nodal}
+
+
+def compute_beam_stresses(
+    geometry: "Geometry",
+    dof_manager: "DOFManager",
+    solution: NDArray[np.float64],
+    material_db: "MaterialDB",
+    beam_form: Optional[TimoshenkoBeamForm] = None,
+    field_name: str = "u",
+    domains: Optional[Sequence[TagIdentifier]] = None,
+    outer_fiber_dist: Optional[float] = None,
+) -> Dict[str, NDArray[np.float64]]:
+    """Recover L2-projected nodal axial force, bending moment, axial/bending stress, and von Mises stress.
+
+    For ``PipeStructuralForm``, automatically uses ``c = outer_diameter / 2``, includes
+    Lame internal-pressure hoop stress ``sigma_h``, and evaluates the combined wall-surface
+    von Mises envelope across tensile and compressive bending fibers.
+    """
+    from awkt.assembly.numba_kernels import compute_manifold_kinematics_numba
+    from awkt.mesh.quadrature import get_quadrature
+    from awkt.mesh.reference_elements import get_reference_element
+
+    wf_ref = beam_form if beam_form is not None else TimoshenkoBeamForm(field_name=field_name, domains=domains or ())
+    u_nodal = dof_manager.extract_field(solution, field_name)
+    d = geometry.spatial_dim
+
+    if outer_fiber_dist is not None:
+        c_fiber = float(outer_fiber_dist)
+    elif isinstance(wf_ref, PipeStructuralForm):
+        c_fiber = 0.5 * wf_ref.outer_diameter
+    else:
+        c_fiber = 0.0
+
+    sig_hoop_val = wf_ref.hoop_stress() if isinstance(wf_ref, PipeStructuralForm) else 0.0
+
+    lump = np.zeros(geometry.n_nodes, dtype=np.float64)
+    N_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
+    M_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
+    sig_ax_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
+    sig_b_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
+    vm_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
+    tag_filter = set(geometry.resolve_tags(domains, dim=1)) if domains else None
+
+    for _bidx, blk in geometry.get_blocks_by_dim(1):
+        ref = get_reference_element(blk.cell_type)
+        quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
+        N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
+        dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
+        w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
+
+        for tag_id in np.unique(blk.physical_tags):
+            tid = int(tag_id)
+            if tag_filter is not None and tid not in tag_filter:
+                continue
+            eids = np.flatnonzero(blk.physical_tags == tid)
+            if eids.size == 0:
+                continue
+            conn = np.ascontiguousarray(blk.connectivity[eids], dtype=np.int64)
+            grad_N, jxw, qp_coords, normals, tangents = compute_manifold_kinematics_numba(
+                geometry.coords, conn, N_ref, dN_ref, w_ref
+            )
+            u_el = u_nodal[conn]
+            grads = np.einsum("eac,eqar->eqcr", u_el, grad_N)[:, :, :, 0]
+            vals = np.einsum("qa,eac->eqc", N_ref, u_el)
+
+            mat = material_db.resolve(tid, wf_ref, geometry=geometry)
+            ctx = ElementEvalContext(
+                n_elem=conn.shape[0],
+                n_qp=N_ref.shape[0],
+                n_nodes=N_ref.shape[1],
+                spatial_dim=d,
+                ref_dim=1,
+                N=N_ref,
+                grad_N=grad_N,
+                jxw=jxw,
+                coords=qp_coords,
+                normals=normals,
+                field_values={field_name: vals},
+                field_gradients={field_name: grads[..., None]},
+                material=mat,
+                tangents=tangents,
+            )
+            EA, _GAs, EI_z, EI_y, _GJ, _q, _rho = wf_ref._eval_beam_params(ctx)
+            eps_th = wf_ref._eval_thermal_strain(ctx)
+            kw = dict(n_elem=ctx.n_elem, n_qp=ctx.n_qp, coords=qp_coords)
+            A = np.full_like(EA, wf_ref.area) if wf_ref.area is not None else mat.evaluate("area", **kw)
+            Iz = np.full_like(EA, wf_ref.I_z) if wf_ref.I_z is not None else mat.evaluate("I_z", **kw)
+            E_mod = np.full_like(EA, wf_ref.E) if wf_ref.E is not None else mat.evaluate("E", **kw)
+
+            t_vec = tangents[:, :, 0, :]
+            eps_a = np.einsum("eqi,eqi->eq", t_vec, grads[:, :, :d]) - eps_th
+            N_ax = EA * eps_a
+            sig_ax = N_ax / np.maximum(A, 1e-30)
+
+            if d == 2:
+                M_mag = np.abs(EI_z * grads[:, :, 2])
+            else:
+                e2 = normals
+                e3 = np.cross(t_vec, e2)
+                M2 = EI_y * np.einsum("eqi,eqi->eq", e2, grads[:, :, 3:6])
+                M3 = EI_z * np.einsum("eqi,eqi->eq", e3, grads[:, :, 3:6])
+                M_mag = np.sqrt(M2 * M2 + M3 * M3)
+
+            c_eff = c_fiber if c_fiber > 0.0 else np.sqrt(Iz / np.maximum(A, 1e-30))
+            sig_bend = M_mag * c_eff / np.maximum(Iz, 1e-30)
+            # Envelope von Mises combining axial +/- bending stress with pipe hoop stress
+            sig_l_plus = sig_ax + sig_bend
+            sig_l_minus = sig_ax - sig_bend
+            sh = sig_hoop_val
+            vm_plus = np.sqrt(np.maximum(sig_l_plus ** 2 - sig_l_plus * sh + sh * sh, 0.0))
+            vm_minus = np.sqrt(np.maximum(sig_l_minus ** 2 - sig_l_minus * sh + sh * sh, 0.0))
+            vm_qp = np.maximum(vm_plus, vm_minus)
+
+            np.add.at(lump, conn, np.einsum("qa,eq->ea", N_ref, jxw))
+            np.add.at(N_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, N_ax, jxw))
+            np.add.at(M_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, M_mag, jxw))
+            np.add.at(sig_ax_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, sig_ax, jxw))
+            np.add.at(sig_b_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, sig_bend, jxw))
+            np.add.at(vm_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, vm_qp, jxw))
+
+    active = lump > 0.0
+    out_N = np.zeros_like(N_acc)
+    out_M = np.zeros_like(M_acc)
+    out_sa = np.zeros_like(sig_ax_acc)
+    out_sb = np.zeros_like(sig_b_acc)
+    out_vm = np.zeros_like(vm_acc)
+    out_N[active] = N_acc[active] / lump[active]
+    out_M[active] = M_acc[active] / lump[active]
+    out_sa[active] = sig_ax_acc[active] / lump[active]
+    out_sb[active] = sig_b_acc[active] / lump[active]
+    out_vm[active] = vm_acc[active] / lump[active]
+    return {
+        "axial_force": out_N,
+        "axial_stress": out_sa,
+        "bending_moment": out_M,
+        "bending_stress": out_sb,
+        "hoop_stress": np.full(geometry.n_nodes, sig_hoop_val, dtype=np.float64),
+        "von_mises": out_vm,
+    }

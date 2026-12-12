@@ -35,10 +35,13 @@ from awkt import (
     NewtonRaphsonSolver,
     PipeStructuralForm,
     TimoshenkoBeamForm,
+    compute_beam_stresses,
     compute_shell_stress,
     compute_stress_strain,
 )
 from examples.dome_crane_lift_shell import build_hemisphere_dome_mesh
+from examples.pipe_thermal_expansion_loop import build_polyline_pipe_mesh
+from examples.planar_truss_beam import build_planar_pratt_truss
 from tests.conftest import make_unit_cube_mesh, make_unit_square_mesh
 
 
@@ -247,3 +250,70 @@ def test_dome_crane_lift_5_vs_3_anchors() -> None:
     assert results["ring_3"][0] < 0.7 * results["rim_3"][0]
     assert results["ring_5"][0] < results["rim_5"][0]
     assert results["rim_5"][1] < 0.4 * results["rim_3"][1]
+
+
+def test_beam_planar_truss_axial_and_bending_recovery() -> None:
+    """2D planar Pratt truss develops compression top chord, tension bottom chord, and midspan sag."""
+    geom = build_planar_pratt_truss(n_bays=6, bay_length=2.0, height=2.0, elems_per_member=4)
+    E, nu, area, I_z = 200.0e9, 0.3, 2.5e-3, 2.0e-6
+    mdb = MaterialDB()
+    mdb.define_material("deck", E=E, nu=nu, distributed_load=[0.0, -25.0e3])
+    mdb.define_material("frame", E=E, nu=nu, distributed_load=[0.0, 0.0])
+
+    wf = TimoshenkoBeamForm("u", domains=("chord_bottom", "chord_top", "web"), area=area, I_z=I_z, E=E, nu=nu)
+    mdb.assign("chord_bottom", wf, "deck")
+    mdb.assign("chord_top", wf, "frame")
+    mdb.assign("web", wf, "frame")
+
+    dm = DOFManager(geom, [Field("u", 3)])
+    asm = Assembler(geom, dm, mdb, [wf])
+    bcs = [
+        DirichletBC("u", boundaries=("support_pin",), value=0.0, components=(0, 1)),
+        DirichletBC("u", boundaries=("support_roller",), value=0.0, components=(1,)),
+    ]
+    sol = LinearStaticSolver(asm).solve(bcs=bcs)
+    u = dm.extract_field(sol, "u")
+    stresses = compute_beam_stresses(geom, dm, sol, mdb, beam_form=wf, outer_fiber_dist=0.05)
+
+    # Vertical sag downward and balanced tension/compression chords
+    assert u[:, 1].min() < -0.005
+    assert stresses["axial_force"].min() < -150.0e3
+    assert stresses["axial_force"].max() > 150.0e3
+    assert stresses["von_mises"].max() > np.abs(stresses["axial_stress"]).max()
+
+
+def test_pipe_thermal_expansion_loop_stress_relief() -> None:
+    """Clamped heated pipe recovers -E*alpha*DeltaT axial stress; U-loop relieves it below yield."""
+    OD, t, P, dT = 0.1683, 0.00711, 4.0e6, 120.0
+    E, nu, alpha = 200.0e9, 0.3, 12.0e-6
+
+    def solve_pipe(waypoints: list[tuple[float, float, float]]) -> dict[str, np.ndarray]:
+        geom = build_polyline_pipe_mesh(waypoints, elems_per_segment=12)
+        mdb = MaterialDB()
+        mdb.define_material("steel", E=E, nu=nu, alpha=alpha, delta_T=dT)
+        wf = PipeStructuralForm(
+            "u", domains=("pipe",), outer_diameter=OD, wall_thickness=t, internal_pressure=P, E=E, nu=nu
+        )
+        mdb.assign("pipe", wf, "steel")
+        dm = DOFManager(geom, [Field("u", 6)])
+        asm = Assembler(geom, dm, mdb, [wf])
+        bcs = [DirichletBC("u", boundaries=("anchor_A", "anchor_B"), value=0.0, components=(0, 1, 2, 3, 4, 5))]
+        sol = LinearStaticSolver(asm).solve(bcs=bcs)
+        return compute_beam_stresses(geom, dm, sol, mdb, beam_form=wf)
+
+    straight = solve_pipe([(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)])
+    # Analytical blocked thermal axial stress: -E * alpha * dT = -288.0 MPa
+    assert np.allclose(straight["axial_stress"], -E * alpha * dT, rtol=1e-4)
+
+    u_loop = solve_pipe(
+        [
+            (0.0, 0.0, 0.0),
+            (7.5, 0.0, 0.0),
+            (7.5, 3.5, 0.0),
+            (12.5, 3.5, 0.0),
+            (12.5, 0.0, 0.0),
+            (20.0, 0.0, 0.0),
+        ]
+    )
+    assert u_loop["von_mises"].max() < 0.25 * straight["von_mises"].max()
+    assert u_loop["von_mises"].max() < 100.0e6
