@@ -346,19 +346,16 @@ class Assembler:
         except KeyError:
             return Material(name="__inline__")
 
-    def _build_context(
+    def _interpolate_fields(
         self,
         batch: _AssemblyBatch,
-        u: Optional[NDArray[np.float64]],
-        time: float,
-    ) -> ElementEvalContext:
-        """Interpolate current nodal/element fields and gradients to quadrature points for ``batch``."""
+        vec: NDArray[np.float64],
+        compute_gradients: bool,
+    ) -> Tuple[Dict[str, NDArray[np.float64]], Dict[str, NDArray[np.float64]]]:
+        """Interpolate nodal/element fields (and optionally gradients) from ``vec``."""
         n_elem = batch.connectivity.shape[0]
-        n_qp, n_nodes = batch.N_ref.shape
+        n_qp, _n_nodes = batch.N_ref.shape
         dim = self.geometry.spatial_dim
-
-        if u is None:
-            u = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
 
         field_values: Dict[str, NDArray[np.float64]] = {}
         field_gradients: Dict[str, NDArray[np.float64]] = {}
@@ -368,31 +365,54 @@ class Assembler:
             if fld.location == "nodal":
                 table = self.dof_manager.node_dofs[fname]
                 node_dofs = table[batch.connectivity]  # (E, N, C)
-                u_elem = u[node_dofs]  # (E, N, C)
+                u_elem = vec[node_dofs]  # (E, N, C)
                 if fld.n_components == 1:
                     u_s = u_elem[:, :, 0]
                     field_values[fname] = np.einsum("qa,ea->eq", batch.N_ref, u_s)
-                    if batch.grad_N is not None:
+                    if compute_gradients and batch.grad_N is not None:
                         field_gradients[fname] = np.einsum("eqad,ea->eqd", batch.grad_N, u_s)
                 else:
                     field_values[fname] = np.einsum("qa,eac->eqc", batch.N_ref, u_elem)
-                    if batch.grad_N is not None:
+                    if compute_gradients and batch.grad_N is not None:
                         field_gradients[fname] = np.einsum("eqad,eac->eqcd", batch.grad_N, u_elem)
             else:
                 edofs = self.dof_manager.elem_dofs[fname][batch.blk_idx][batch.elem_ids]  # (E, C)
-                u_elem = u[edofs]
+                u_elem = vec[edofs]
                 if fld.n_components == 1:
                     field_values[fname] = np.broadcast_to(u_elem[:, 0:1], (n_elem, n_qp)).copy()
-                    if batch.grad_N is not None:
+                    if compute_gradients and batch.grad_N is not None:
                         field_gradients[fname] = np.zeros((n_elem, n_qp, dim), dtype=np.float64)
                 else:
                     field_values[fname] = np.broadcast_to(
                         u_elem[:, None, :], (n_elem, n_qp, fld.n_components)
                     ).copy()
-                    if batch.grad_N is not None:
+                    if compute_gradients and batch.grad_N is not None:
                         field_gradients[fname] = np.zeros(
                             (n_elem, n_qp, fld.n_components, dim), dtype=np.float64
                         )
+
+        return field_values, field_gradients
+
+    def _build_context(
+        self,
+        batch: _AssemblyBatch,
+        u: Optional[NDArray[np.float64]],
+        time: float,
+        u_prev: Optional[NDArray[np.float64]] = None,
+        dt: Optional[float] = None,
+    ) -> ElementEvalContext:
+        """Interpolate current (and optional previous) fields and gradients for ``batch``."""
+        n_elem = batch.connectivity.shape[0]
+        n_qp, n_nodes = batch.N_ref.shape
+        dim = self.geometry.spatial_dim
+
+        if u is None:
+            u = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
+
+        field_values, field_gradients = self._interpolate_fields(batch, u, compute_gradients=True)
+        field_values_prev: Dict[str, NDArray[np.float64]] = {}
+        if u_prev is not None:
+            field_values_prev, _ = self._interpolate_fields(batch, u_prev, compute_gradients=False)
 
         return ElementEvalContext(
             n_elem=n_elem,
@@ -409,6 +429,8 @@ class Assembler:
             field_gradients=field_gradients,
             material=batch.material,
             time=time,
+            field_values_prev=field_values_prev,
+            dt=dt,
         )
 
     def _eval_facet_field_trace(
@@ -487,12 +509,16 @@ class Assembler:
         )
 
     def assemble_residual(
-        self, u: Optional[NDArray[np.float64]] = None, time: float = 0.0
+        self,
+        u: Optional[NDArray[np.float64]] = None,
+        time: float = 0.0,
+        u_prev: Optional[NDArray[np.float64]] = None,
+        dt: Optional[float] = None,
     ) -> NDArray[np.float64]:
         """Assemble global residual vector ``R(u)``."""
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
-            ctx = self._build_context(batch, u=u, time=time)
+            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Re = np.ascontiguousarray(batch.weak_form.compute_element_residual(ctx), dtype=np.float64)
             scatter_colored_vector_numba(
                 R, Re, batch.elem_dofs, batch.color_offsets, batch.color_elems
@@ -506,12 +532,16 @@ class Assembler:
         return R
 
     def assemble_jacobian(
-        self, u: Optional[NDArray[np.float64]] = None, time: float = 0.0
+        self,
+        u: Optional[NDArray[np.float64]] = None,
+        time: float = 0.0,
+        u_prev: Optional[NDArray[np.float64]] = None,
+        dt: Optional[float] = None,
     ) -> sp.csr_matrix:
         """Assemble global tangent/stiffness matrix ``J(u)`` in CSR format."""
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         for batch in self._batches:
-            ctx = self._build_context(batch, u=u, time=time)
+            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
             scatter_colored_matrix_numba(
                 data, Ke, batch.elem_to_csr, batch.color_offsets, batch.color_elems
@@ -525,13 +555,17 @@ class Assembler:
         return self.pattern.make_csr_matrix(data)
 
     def assemble_system(
-        self, u: Optional[NDArray[np.float64]] = None, time: float = 0.0
+        self,
+        u: Optional[NDArray[np.float64]] = None,
+        time: float = 0.0,
+        u_prev: Optional[NDArray[np.float64]] = None,
+        dt: Optional[float] = None,
     ) -> Tuple[sp.csr_matrix, NDArray[np.float64]]:
         """Simultaneously assemble ``(J(u), R(u))`` in one parallel pass."""
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
-            ctx = self._build_context(batch, u=u, time=time)
+            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke, Re = batch.weak_form.compute_element_system(ctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
             Re_c = np.ascontiguousarray(Re, dtype=np.float64)

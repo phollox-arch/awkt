@@ -311,7 +311,9 @@ class TransientSolver:
                 gnorm = 0.0
                 newton_iters = 0
                 for it in range(self.max_newton_iter):
-                    J_new, R_new = self.assembler.assemble_system(u=u_next, time=t_new)
+                    J_new, R_new = self.assembler.assemble_system(
+                        u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
+                    )
                     G = inv_dt * (M @ (u_next - u_curr)) + theta * R_new
                     if R_old is not None:
                         G += (1.0 - theta) * R_old

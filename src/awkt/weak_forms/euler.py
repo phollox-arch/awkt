@@ -146,8 +146,13 @@ class IncompressibleEulerForm(WeakForm):
             d_visc = (4.0 * nu_kin / (h_e * h_e)) ** 2
         else:
             d_visc = 0.0
+        d_time = (
+            (2.0 / ctx.dt) ** 2
+            if (ctx.dt is not None and ctx.dt > 0.0 and self.vel_field in ctx.field_values_prev)
+            else 0.0
+        )
 
-        denom_sq = a_inv * s + d_visc
+        denom_sq = a_inv * s + d_visc + d_time
         tau_base = 1.0 / np.sqrt(denom_sq)
         tau_supg = self.supg_scale * tau_base
         tau_pspg = self.pspg_scale * tau_base
@@ -182,6 +187,14 @@ class IncompressibleEulerForm(WeakForm):
         conv = np.einsum("eqj,eqij->eqi", v, grad_v)  # (E, Q, d)
         div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
         r_m = rho[..., None] * conv + grad_p - bf
+        inv_dt = (
+            1.0 / ctx.dt
+            if (ctx.dt is not None and ctx.dt > 0.0 and self.vel_field in ctx.field_values_prev)
+            else 0.0
+        )
+        if inv_dt > 0.0:
+            v_prev = ctx.field_values_prev[self.vel_field]
+            r_m = r_m + (rho * inv_dt)[..., None] * (v - v_prev)
 
         Re_v = np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, conv, ctx.jxw)
         Re_v -= np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw)
@@ -234,6 +247,10 @@ class IncompressibleEulerForm(WeakForm):
                     k_supg_diag = np.einsum(
                         "eq,eq,eqa,eqb,eq->eab", tau_supg, rho, v_dot_gN, v_dot_gN, ctx.jxw
                     )
+                    if inv_dt > 0.0:
+                        k_supg_diag = k_supg_diag + inv_dt * np.einsum(
+                            "eq,eq,eqa,qb,eq->eab", tau_supg, rho, v_dot_gN, ctx.N, ctx.jxw
+                        )
                     for i in range(d):
                         K_vv[:, :, i, :, i] += k_supg_diag
                     K_vv += np.einsum(
@@ -253,6 +270,10 @@ class IncompressibleEulerForm(WeakForm):
                     K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, ctx.grad_N, v_dot_gN, ctx.jxw)
                     gN_gradv = np.einsum("eqai,eqij->eqaj", ctx.grad_N, grad_v)
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
+                    if inv_dt > 0.0:
+                        K_pv += inv_dt * np.einsum(
+                            "eq,eqaj,qb,eq->eabj", tau_pspg, ctx.grad_N, ctx.N, ctx.jxw
+                        )
                     K_pp += np.einsum(
                         "eq,eq,eqai,eqbi,eq->eab", tau_pspg, inv_rho, ctx.grad_N, ctx.grad_N, ctx.jxw
                     )
@@ -297,7 +318,27 @@ class IncompressibleEulerForm(WeakForm):
         return Re
 
     def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute exact Newton tangent matrix for steady incompressible Euler."""
+        """Compute exact Newton tangent matrix for steady/transient incompressible flow."""
         Ke, _ = self._assemble_blocks(ctx, compute_jacobian=True)
         assert Ke is not None
         return Ke
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute block-diagonal fluid inertial mass matrix on velocity DOFs (zero on pressure)."""
+        rho = ctx.material.evaluate(
+            "rho",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+            default=1.0,
+        )
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_edof = n_v + N
+        M = np.zeros((E, n_edof, n_edof), dtype=np.float64)
+        m_scalar = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho, ctx.jxw)
+        for i in range(d):
+            M[:, i:n_v:d, i:n_v:d] = m_scalar
+        return M

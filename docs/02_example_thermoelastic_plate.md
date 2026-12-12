@@ -46,4 +46,4 @@ python examples/thermoelastic_plate.py
   - **Hot spot (~1300 K)**: located along the insulated `bottom` edge of `right_alum`, where the `5e5` W/m³ volumetric heat source must conduct upward/outward to the `top` and `right` convective faces (`558–762 K` on those surfaces) and leftward into the steel.
   - **Cool spot (~329 K)**: located near the top-left of `left_steel`, where `u_inf = 300 K` convective cooling along `top` pulls the unheated steel below the `350 K` left boundary.
 - **Max displacement magnitude**: `~2.974e-02 m`
-- **Output file**: writes `examples/thermoelastic_plate.vtu` with point fields `displacement` and `temperature` (and `physical_tag` cell data) for inspection in ParaView.
+- **Output file**: writes `examples/results/thermoelastic_plate/thermoelastic_plate.vtu` with point fields `displacement` and `temperature` (and `physical_tag` cell data) for inspection in ParaView.

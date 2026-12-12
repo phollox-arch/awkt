@@ -36,6 +36,7 @@ htmlcov/
 *.vtk
 *.pvd
 *.msh
+examples/results/
 !tests/data/*.msh
 !examples/data/*.msh
 

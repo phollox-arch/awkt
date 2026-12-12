@@ -203,3 +203,61 @@ def test_solver_verbose_monitoring_and_callback(capsys) -> None:
 
     TransientSolver(asm, nonlinear=True, verbose=False).solve(u0, t_end=0.2, dt=0.1, bcs=bcs)
     assert capsys.readouterr().out == ""
+
+
+def test_transient_navier_stokes_jacobian_and_channel_startup() -> None:
+    """Verify transient SUPG/PSPG Navier-Stokes FD Jacobian and time-dependent Poiseuille startup."""
+    rng = np.random.default_rng(123)
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.4, mu=0.2)
+    wf = IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=True)
+    mdb.assign("domain", wf, "fluid")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    asm = Assembler(geom, dm, mdb, [wf])
+
+    u = rng.standard_normal(dm.n_dofs)
+    u_prev = rng.standard_normal(dm.n_dofs)
+    dt = 0.05
+    J_ana, _ = asm.assemble_system(u=u, u_prev=u_prev, dt=dt)
+    J_dense = J_ana.toarray()
+    J_fd = np.zeros_like(J_dense)
+    eps = 1e-7
+    for j in range(dm.n_dofs):
+        du = np.zeros(dm.n_dofs, dtype=np.float64)
+        du[j] = eps
+        Rp = asm.assemble_residual(u=u + du, u_prev=u_prev, dt=dt)
+        Rm = asm.assemble_residual(u=u - du, u_prev=u_prev, dt=dt)
+        J_fd[:, j] = (Rp - Rm) / (2.0 * eps)
+    np.testing.assert_allclose(J_dense, J_fd, rtol=1e-5, atol=1e-6)
+
+    # Couette startup from rest -> exact linear shear flow v=(y, 0), p=0
+    geom_ch = make_unit_square_mesh(8, 8, cell_type="quad4")
+    mdb_ch = MaterialDB()
+    mdb_ch.define_material("fluid", rho=1.0, mu=0.5)
+    wf_ch = IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=True)
+    mdb_ch.assign("domain", wf_ch, "fluid")
+    dm_ch = DOFManager(geom_ch, [Field("v", 2), Field("p", 1)])
+    asm_ch = Assembler(geom_ch, dm_ch, mdb_ch, [wf_ch])
+
+    def v_couette(coords: np.ndarray, _t: float = 0.0) -> np.ndarray:
+        """Exact Couette shear velocity (y, 0)."""
+        return np.column_stack((coords[:, 1], np.zeros(coords.shape[0])))
+
+    bcs = [
+        DirichletBC("v", boundaries=("left", "right", "top"), value=v_couette),
+        DirichletBC("v", boundaries=("bottom",), value=0.0),
+        DirichletBC("p", boundaries=("left",), value=0.0),
+    ]
+    u0 = np.zeros(dm_ch.n_dofs, dtype=np.float64)
+    times, snaps = TransientSolver(
+        asm_ch,
+        backend=SciPyBackend("splu"),
+        theta=1.0,
+        nonlinear=True,
+        verbose=False,
+    ).solve(u0, t_end=2.0, dt=0.2, bcs=bcs)
+
+    assert len(times) == 11
+    v_final = dm_ch.extract_field(snaps[-1], "v")
+    np.testing.assert_allclose(v_final, v_couette(geom_ch.coords), atol=1e-7)

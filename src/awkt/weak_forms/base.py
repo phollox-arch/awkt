@@ -50,6 +50,9 @@ class ElementEvalContext:
             ``(n_elem, n_qp, spatial_dim)`` for scalar or ``(n_elem, n_qp, n_comp, spatial_dim)`` for vector.
         material: Resolved ``Material`` for this ``(domain, weak_form)``.
         time: Current simulation time.
+        field_values_prev: Previous time-step field values at quadrature points (when
+            invoked by ``TransientSolver``), keyed by field name.
+        dt: Current time-step size (when invoked by ``TransientSolver``), or ``None``.
     """
 
     n_elem: int
@@ -66,6 +69,8 @@ class ElementEvalContext:
     field_gradients: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
     material: Material = field(default_factory=lambda: Material(name="__empty__"))
     time: float = 0.0
+    field_values_prev: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    dt: Optional[float] = None
 
 
 @dataclass

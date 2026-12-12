@@ -1,0 +1,64 @@
+# Examples: Steady & Transient Incompressible Navier–Stokes
+
+AWKT includes four laminar incompressible Navier–Stokes examples under [`examples/`](../examples):
+
+1. [`lid_driven_cavity.py`](../examples/lid_driven_cavity.py) — steady 2D lid-driven cavity ($\text{Re} = 100$)
+2. [`backward_facing_step.py`](../examples/backward_facing_step.py) — steady 2D 1:2 backward-facing step ($\text{Re} = 100$)
+3. [`cylinder_flow_steady.py`](../examples/cylinder_flow_steady.py) — steady 2D eccentric cylinder in a long channel ($\text{Re}_D = 20$)
+4. [`cylinder_flow_transient.py`](../examples/cylinder_flow_transient.py) — transient 2D Von Kármán vortex street ($\text{Re}_D = 100$)
+
+All four use `IncompressibleNavierStokesForm("v", "p", ...)` with SUPG/PSPG/LSIC stabilization and export `.vtu` / `.pvd` files for ParaView.
+
+---
+
+## 1. Lid-Driven Cavity (`lid_driven_cavity.py`)
+
+- **Domain**: `[0, 1] x [0, 1]` m (`32 x 32` `quad4` mesh).
+- **Fluid**: $\rho = 1.0\;\text{kg/m}^3$, $\mu = 0.01\;\text{Pa}\cdot\text{s}$ ($\text{Re} = 100$).
+- **Boundary conditions**: moving top lid $\mathbf{v} = (1, 0)$ m/s, stationary no-slip walls on `left`, `right`, `bottom`, and `pressure_penalty=1e-8` to fix the pressure gauge symmetrically.
+
+```bash
+python examples/lid_driven_cavity.py
+```
+
+Converges in 5 Newton iterations and reports minimum centerline velocity $u_x(0.5, y) \approx -0.2104\;\text{m/s}$ (Ghia et al. 1982 benchmark: `-0.2109`), writing `examples/results/lid_driven_cavity/lid_driven_cavity.vtu`.
+
+---
+
+## 2. Backward-Facing Step (`backward_facing_step.py`)
+
+- **Domain**: L-shaped 1:2 expansion channel (`[0, 2] x [0.5, 1.0]` m inlet section expanding to `[2, 12] x [0, 1.0]` m, structured `quad4` mesh).
+- **Fluid**: $\rho = 1.0\;\text{kg/m}^3$, $\mu = 0.01\;\text{Pa}\cdot\text{s}$ with parabolic inlet ($\bar{U} = 1.0\;\text{m/s}$, $U_{\max} = 1.5\;\text{m/s}$, $D_h = 1.0\;\text{m} \implies \text{Re} = 100$).
+- **Boundary conditions**: parabolic inflow on `inlet`, no-slip on `walls` and `floor`, and $p = 0$ Pa on `outlet`.
+
+```bash
+python examples/backward_facing_step.py
+```
+
+Converges in 6 Newton iterations, estimates the downstream recirculation reattachment length (~`1.35 m`, `~2.7` step heights), and writes `examples/results/backward_facing_step/backward_facing_step.vtu`.
+
+---
+
+## 3. Steady Eccentric Cylinder Channel (`cylinder_flow_steady.py`)
+
+- **Domain**: `[0, 2.2] x [0, 0.41]` m channel with a circular cylinder ($D = 0.1$ m) centered off-axis at `(0.30, 0.19)` m (centerline is `0.205` m), leaving a long `19D` downstream wake region. Meshed via the `gmsh` Python API (`2682` nodes, `5176` `tri3` elements) and loaded with `read_gmsh`.
+- **Fluid**: $\rho = 1.0\;\text{kg/m}^3$, $\mu = 10^{-3}\;\text{Pa}\cdot\text{s}$ with parabolic inlet $U_{\max} = 0.3\;\text{m/s}$ ($\bar{U} = 0.2\;\text{m/s} \implies \text{Re}_D = 20$).
+
+```bash
+python examples/cylinder_flow_steady.py
+```
+
+Converges in 5 Newton iterations to the steady attached asymmetric wake and writes `examples/results/cylinder_steady/cylinder_steady.vtu`.
+
+---
+
+## 4. Transient Von Kármán Vortex Street (`cylinder_flow_transient.py`)
+
+- **Domain & Fluid**: Same eccentric cylinder channel (`2142` nodes, `4118` `tri3` elements) with $\rho = 1.0\;\text{kg/m}^3$, $\mu = 10^{-3}\;\text{Pa}\cdot\text{s}$, and smoothly ramped parabolic inflow reaching $U_{\max} = 1.5\;\text{m/s}$ ($\bar{U} = 1.0\;\text{m/s} \implies \text{Re}_D = 100$).
+- **Time integration**: `TransientSolver` with Backward Euler (`theta=1.0`, `dt=0.015` s up to `t_end=4.0` s) and `SciPyBackend("splu")`, using transient SUPG/PSPG stabilization and the fluid velocity mass matrix.
+
+```bash
+python examples/cylinder_flow_transient.py
+```
+
+Monitors vertical wake velocity $v_y$ at `(0.65, 0.20)` m (oscillating between `-0.0931` and `0.1059` m/s as periodic vortex shedding develops) and writes `67` `.vtu` snapshots alongside `examples/results/cylinder_transient/cylinder_transient.pvd` for ParaView animation.

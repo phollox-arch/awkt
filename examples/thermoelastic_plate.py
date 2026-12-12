@@ -117,7 +117,8 @@ def main() -> None:
 
     Assembles and solves the monolithic nonlinear thermo-elasticity system
     ``(u, T)`` with ``NewtonRaphsonSolver``, prints the converged temperature range
-    and maximum displacement magnitude, and writes ``examples/thermoelastic_plate.vtu``
+    and maximum displacement magnitude, and writes
+    ``examples/results/thermoelastic_plate/thermoelastic_plate.vtu``
     for ParaView inspection.
     """
     geom = build_two_domain_plate()
@@ -183,7 +184,7 @@ def main() -> None:
     print(f"T range: [{T_nodal.min():.2f}, {T_nodal.max():.2f}] K")
     print(f"Max displacement magnitude: {np.linalg.norm(u_nodal, axis=1).max():.4e} m")
 
-    out_file = Path("examples/thermoelastic_plate.vtu")
+    out_file = Path("examples/results/thermoelastic_plate/thermoelastic_plate.vtu")
     write_vtu(out_file, geom, point_data={"displacement": u_nodal, "temperature": T_nodal})
     print(f"Wrote {out_file}")
 
