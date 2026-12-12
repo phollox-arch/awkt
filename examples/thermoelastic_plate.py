@@ -12,7 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Example: Monolithic coupled thermo-elasticity on a two-material plate with Robin BCs."""
+"""Example: Monolithic coupled thermo-elasticity on a two-material plate with Robin BCs.
+
+Problem setup
+-------------
+Domain:
+    2D plane-stress rectangular plate ``[0, 2] x [0, 1]`` m split evenly at ``x = 1`` m
+    into two bonded subdomains:
+    - ``left_steel``  (``[0, 1] x [0, 1]`` m): nonlinear conductivity ``k(T)``, no heat source (``Q = 0``).
+    - ``right_alum``  (``[1, 2] x [0, 1]`` m): constant ``k = 200`` W/(m*K), strong internal
+      volumetric heat source ``Q = 5e5`` W/m^3 (500 kW per meter of out-of-plane depth).
+
+Boundary conditions:
+    - ``left``   (``x = 0``): clamped displacement ``u = (0, 0)`` m and fixed temperature ``T = 350`` K.
+    - ``right``  (``x = 2``) & ``top`` (``y = 1``): Robin convection ``-k grad(T).n = h (T - T_inf)``
+      with ``h = 500`` W/(m^2*K) and ``T_inf = 300`` K; traction-free mechanically.
+    - ``bottom`` (``y = 0``): natural homogeneous Neumann (thermally insulated, traction-free).
+
+Because ``right_alum`` generates 500 kW/m over a 1 m x 1 m region with an insulated
+bottom edge, steady-state temperatures peak near ``1300 K`` at the bottom of the
+aluminum block and cool to ``~329 K`` near the top-left steel corner.
+"""
 
 from __future__ import annotations
 
@@ -35,7 +55,16 @@ from awkt import (
 
 
 def build_two_domain_plate(nx: int = 16, ny: int = 8) -> Geometry:
-    """Create a 2D [0, 2] x [0, 1] quad4 mesh split into 'left_steel' and 'right_alum'."""
+    """Create a 2D ``[0, 2] x [0, 1]`` m ``quad4`` mesh split into ``'left_steel'`` and ``'right_alum'``.
+
+    Args:
+        nx: Number of elements along ``x`` (must be even for equal-width subdomains; default 16).
+        ny: Number of elements along ``y`` (default 8).
+
+    Returns:
+        ``Geometry`` with ``quad4`` volume blocks and ``line2`` boundary blocks tagged
+        as ``left_steel``, ``right_alum``, ``left``, ``right``, ``bottom``, and ``top``.
+    """
     xs = np.linspace(0.0, 2.0, nx + 1)
     ys = np.linspace(0.0, 1.0, ny + 1)
     gx, gy = np.meshgrid(xs, ys, indexing="ij")
@@ -84,7 +113,13 @@ def build_two_domain_plate(nx: int = 16, ny: int = 8) -> Geometry:
 
 
 def main() -> None:
-    """Run the coupled thermo-elastic plate example and export results to VTU."""
+    """Run the coupled thermo-elastic plate example and export results to VTU.
+
+    Assembles and solves the monolithic nonlinear thermo-elasticity system
+    ``(u, T)`` with ``NewtonRaphsonSolver``, prints the converged temperature range
+    and maximum displacement magnitude, and writes ``examples/thermoelastic_plate.vtu``
+    for ParaView inspection.
+    """
     geom = build_two_domain_plate()
 
     # Materials are bound to (domain, weak_form), never to Geometry directly.
@@ -95,8 +130,8 @@ def main() -> None:
         nu=0.3,
         alpha=1.2e-5,
         T_ref=300.0,
-        k=lambda T: 45.0 + 0.02 * (T - 300.0),
-        Q=0.0,
+        k=lambda T: 45.0 + 0.02 * (T - 300.0),  # Temperature-dependent conductivity [W/(m*K)]
+        Q=0.0,  # No internal volumetric heat generation
     )
     mdb.define_material(
         "aluminum",
@@ -105,7 +140,7 @@ def main() -> None:
         alpha=2.3e-5,
         T_ref=300.0,
         k=200.0,
-        Q=5e5,
+        Q=5e5,  # Strong volumetric heat source [W/m^3] driving heating in the right half
     )
 
     thermo_mech = ThermoElasticityForm(
@@ -115,6 +150,7 @@ def main() -> None:
         name="thermo_elasticity",
         plane_stress=True,
     )
+    # Apply convective cooling to 'right' and 'top'; 'bottom' stays naturally insulated
     convection_bc = RobinBCForm(
         field_name="T",
         domains=("right", "top"),
@@ -134,6 +170,7 @@ def main() -> None:
         DirichletBC("T", boundaries=("left",), value=350.0),
     ]
 
+    # Seed temperature at T_ref = 300 K before Newton iterations
     u0 = np.zeros(dof_mgr.n_dofs, dtype=np.float64)
     u0[dof_mgr.field_slices["T"]] = 300.0
 
