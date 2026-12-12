@@ -19,6 +19,7 @@ from awkt.mesh.facets import (
     extract_boundary_facets,
     extract_interior_facets,
     get_cell_facets,
+    orient_boundary_normals_outward,
 )
 from awkt.mesh.geometry import ElementBlock, Geometry, MeshQualityReport, TagIdentifier
 from awkt.mesh.quadrature import (
@@ -48,5 +49,6 @@ __all__ = [
     "get_cell_facets",
     "get_quadrature",
     "get_reference_element",
+    "orient_boundary_normals_outward",
     "register_reference_element",
 ]

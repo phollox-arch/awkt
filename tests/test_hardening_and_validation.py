@@ -37,6 +37,7 @@ from awkt import (
     MaterialPropertyProtocol,
     MeshQualityReport,
     PETScBackend,
+    RobinBCForm,
     SciPyBackend,
     SegregatedCoupledSolver,
     TransientInfo,
@@ -268,3 +269,105 @@ def test_dof_insert_validation_material_protocol_and_logging(caplog: pytest.LogC
     except RuntimeError:
         pass
     assert any("pressure gauge may be singular" in rec.message for rec in caplog.records)
+
+
+def test_boundary_normals_strictly_outward_even_when_reversed() -> None:
+    """Assembler orients ordinary boundary normals strictly outward in 1D, 2D, and 3D."""
+    # 1. 2D unit square where left & top line2 boundaries naturally point inward before correction
+    geom_2d = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb_2d = MaterialDB()
+    mdb_2d.define_material("dom", k=1.0, h=1.0, T_inf=0.0)
+    bcs_2d = [
+        RobinBCForm("T", domains=("left",), name="rb_left"),
+        RobinBCForm("T", domains=("right",), name="rb_right"),
+        RobinBCForm("T", domains=("bottom",), name="rb_bottom"),
+        RobinBCForm("T", domains=("top",), name="rb_top"),
+    ]
+    for wf in bcs_2d:
+        mdb_2d.assign(wf.domains[0], wf, "dom")
+    asm_2d = Assembler(geom_2d, DOFManager(geom_2d, [Field("T", 1)]), mdb_2d, bcs_2d)
+
+    expected_2d = {
+        "rb_left": np.array([-1.0, 0.0]),
+        "rb_right": np.array([1.0, 0.0]),
+        "rb_bottom": np.array([0.0, -1.0]),
+        "rb_top": np.array([0.0, 1.0]),
+    }
+    for batch in asm_2d._batches:
+        n_exp = expected_2d[batch.weak_form.name]
+        assert batch.normals is not None
+        np.testing.assert_allclose(batch.normals, np.broadcast_to(n_exp, batch.normals.shape), atol=1e-14)
+
+    # 2. 3D cube with intentionally reversed face node order still gives outward normals
+    geom_3d = make_unit_cube_mesh(1, 1, 1, cell_type="hex8")
+    vol_blk = geom_3d.blocks[0]
+    bnd_blk = geom_3d.blocks[1]
+    rev_conn = bnd_blk.connectivity[:, ::-1].copy()
+    geom_rev = Geometry(
+        coords=geom_3d.coords.copy(),
+        blocks=[vol_blk, ElementBlock(bnd_blk.cell_type, rev_conn, bnd_blk.physical_tags.copy())],
+        physical_names=dict(geom_3d.physical_names),
+    )
+    mdb_3d = MaterialDB()
+    mdb_3d.define_material("dom", h=1.0, T_inf=0.0)
+    wf_x0 = RobinBCForm("T", domains=("x0",), name="rb_x0")
+    wf_x1 = RobinBCForm("T", domains=("x1",), name="rb_x1")
+    mdb_3d.assign("x0", wf_x0, "dom")
+    mdb_3d.assign("x1", wf_x1, "dom")
+    asm_3d = Assembler(geom_rev, DOFManager(geom_rev, [Field("T", 1)]), mdb_3d, [wf_x0, wf_x1])
+    for batch in asm_3d._batches:
+        assert batch.normals is not None
+        target = np.array([-1.0, 0.0, 0.0]) if batch.weak_form.name == "rb_x0" else np.array([1.0, 0.0, 0.0])
+        np.testing.assert_allclose(batch.normals, np.broadcast_to(target, batch.normals.shape), atol=1e-14)
+
+    # 3. 1D mesh with 'point' boundary elements gets (-1,) on left and (+1,) on right
+    geom_1d = Geometry(
+        coords=np.array([[0.0], [0.5], [1.0]], dtype=np.float64),
+        blocks=[
+            ElementBlock("line2", np.array([[0, 1], [1, 2]], dtype=np.int64), np.array([1, 1], dtype=np.int64)),
+            ElementBlock("point", np.array([[0], [2]], dtype=np.int64), np.array([10, 11], dtype=np.int64)),
+        ],
+        physical_names={"domain": (1, 1), "left": (10, 0), "right": (11, 0)},
+    )
+    mdb_1d = MaterialDB()
+    mdb_1d.define_material("dom", h=1.0, T_inf=0.0)
+    wf_1d_l = RobinBCForm("T", domains=("left",), name="rb_1d_l")
+    wf_1d_r = RobinBCForm("T", domains=("right",), name="rb_1d_r")
+    mdb_1d.assign("left", wf_1d_l, "dom")
+    mdb_1d.assign("right", wf_1d_r, "dom")
+    asm_1d = Assembler(geom_1d, DOFManager(geom_1d, [Field("T", 1)]), mdb_1d, [wf_1d_l, wf_1d_r])
+    for batch in asm_1d._batches:
+        assert batch.normals is not None
+        val = -1.0 if batch.weak_form.name == "rb_1d_l" else 1.0
+        np.testing.assert_allclose(batch.normals, np.array([[[val]]]), atol=1e-14)
+
+
+def test_volume_kinematics_rejects_inverted_and_zero_jacobian() -> None:
+    """Assembler and compute_volume_kinematics_numba reject inverted or degenerate volume cells."""
+    geom_2d = make_unit_square_mesh(2, 2, cell_type="quad4")
+    _, vol_blk = geom_2d.get_blocks_by_dim(2)[0]
+    conn_inv = vol_blk.connectivity.copy()
+    conn_inv[0, 1], conn_inv[0, 3] = conn_inv[0, 3], conn_inv[0, 1]
+    geom_inv = Geometry(
+        coords=geom_2d.coords.copy(),
+        blocks=[ElementBlock(vol_blk.cell_type, conn_inv, vol_blk.physical_tags.copy())],
+        physical_names={"domain": geom_2d.physical_names["domain"]},
+    )
+    mdb = MaterialDB()
+    mdb.define_material("solid", k=1.0, Q=0.0)
+    wf = DiffusionForm("T", domains=("domain",))
+    mdb.assign("domain", wf, "solid")
+    with pytest.raises(ValueError, match="Degenerate or inverted volume element"):
+        Assembler(geom_inv, DOFManager(geom_inv, [Field("T", 1)]), mdb, [wf])
+
+    # Zero-area collapsed 2D quad4 (collinear nodes)
+    coords_deg = geom_2d.coords.copy()
+    coords_deg[vol_blk.connectivity[0, 2]] = coords_deg[vol_blk.connectivity[0, 0]]
+    coords_deg[vol_blk.connectivity[0, 3]] = coords_deg[vol_blk.connectivity[0, 1]]
+    geom_deg = Geometry(
+        coords=coords_deg,
+        blocks=[ElementBlock(vol_blk.cell_type, vol_blk.connectivity.copy(), vol_blk.physical_tags.copy())],
+        physical_names={"domain": geom_2d.physical_names["domain"]},
+    )
+    with pytest.raises(ValueError, match="Degenerate or inverted volume element"):
+        Assembler(geom_deg, DOFManager(geom_deg, [Field("T", 1)]), mdb, [wf])

@@ -283,6 +283,122 @@ class PETScBackend(LinearBackend):
         mat.destroy()
         return result
 
+    def _solve_eigen_real_complex_shift(
+        self,
+        K: sp.csr_matrix,
+        M: sp.csr_matrix,
+        n_modes: int,
+        sigma: complex,
+        symmetric: bool,
+        SLEPc: Any,
+    ) -> Tuple[NDArray[Any], NDArray[Any]]:
+        """Solve ``K phi = lambda M phi`` near complex shift ``sigma`` using real-scalar PETSc/SLEPc.
+
+        Maps ``(K - (sr + i*si)*M)(u + i*v) = (M u + i*M v) / mu`` onto the equivalent real
+        ``2n x 2n`` block shift-invert operator ``[[K - sr*M, si*M], [-si*M, K - sr*M]]^{-1} diag(M, M)``.
+        """
+        PETSc = self._PETSc
+        n = K.shape[0]
+        if n == 0:
+            out_dtype = np.float64 if symmetric else np.complex128
+            return np.empty(0, dtype=out_dtype), np.empty((0, 0), dtype=out_dtype)
+
+        sr = float(np.real(sigma))
+        si = float(np.imag(sigma))
+        K_sr = (K - sr * M).tocsr()
+        siM = (si * M).tocsr()
+        A_shift = sp.bmat([[K_sr, siM], [-siM, K_sr]], format="csr")
+        M_2 = sp.bmat([[M, None], [None, M]], format="csr")
+
+        A_p = self.to_petsc_mat(A_shift)
+        M2_p = self.to_petsc_mat(M_2)
+        ksp = PETSc.KSP().create(comm=self.comm)
+        ksp.setOperators(A_p)
+        ksp.setType("preonly")
+        ksp.getPC().setType("lu")
+        ksp.setFromOptions()
+        ksp.setUp()
+        tmp = A_p.createVecRight()
+
+        class _BlockShiftInvCtx:
+            """Apply real 2n x 2n shift-invert action y = A_shift^{-1} M_2 x."""
+
+            def mult(self, _mat: Any, x: Any, y: Any) -> None:
+                """Compute matrix-vector action inside Krylov iteration."""
+                M2_p.mult(x, tmp)
+                ksp.solve(tmp, y)
+
+        T_p = PETSc.Mat().createPython([2 * n, 2 * n], context=_BlockShiftInvCtx(), comm=self.comm)
+        T_p.setUp()
+
+        eps = SLEPc.EPS().create(comm=self.comm)
+        eps.setOperators(T_p)
+        eps.setProblemType(SLEPc.EPS.ProblemType.NHEP)
+        eps.setWhichEigenpairs(SLEPc.EPS.Which.LARGEST_MAGNITUDE)
+        eps.setDimensions(nev=min(2 * n_modes + 4, 2 * n))
+        eps.setFromOptions()
+        eps.solve()
+
+        n_conv = eps.getConverged()
+        vr = T_p.createVecRight()
+        vi = T_p.createVecRight()
+        cands: list[Tuple[float, complex, NDArray[np.complex128]]] = []
+        for i in range(n_conv):
+            mu = complex(eps.getEigenpair(i, vr, vi))
+            if abs(mu) <= 1e-14:
+                continue
+            z = vr.getArray(readonly=True) + 1j * vi.getArray(readonly=True)
+            u_vec = z[:n]
+            v_vec = z[n:]
+            branches = (
+                (sigma + 1.0 / mu, u_vec + 1j * v_vec),
+                (sigma.conjugate() + 1.0 / mu, u_vec - 1j * v_vec),
+            )
+            best_res = np.inf
+            best_pair: Optional[Tuple[complex, NDArray[np.complex128]]] = None
+            for lam_try, w_try in branches:
+                nw = float(np.linalg.norm(w_try))
+                if nw <= 1e-14:
+                    continue
+                w_unit = w_try / nw
+                Kw = K @ w_unit
+                Mw = M @ w_unit
+                denom = float(np.linalg.norm(Kw)) + abs(lam_try) * float(np.linalg.norm(Mw)) + 1e-16
+                rel_res = float(np.linalg.norm(Kw - lam_try * Mw)) / denom
+                if rel_res < best_res:
+                    best_res = rel_res
+                    best_pair = (complex(lam_try), w_unit)
+            if best_pair is not None and best_res < 1e-5:
+                lam_sel, w_sel = best_pair
+                # Deduplicate identical eigenvalues (especially real modes hit on both conjugate branches)
+                if any(abs(lam_sel - ex_lam) <= 1e-7 * max(1.0, abs(lam_sel)) for _, ex_lam, _ in cands):
+                    continue
+                cands.append((abs(lam_sel - sigma), lam_sel, w_sel))
+
+        vr.destroy()
+        vi.destroy()
+        eps.destroy()
+        T_p.destroy()
+        tmp.destroy()
+        ksp.destroy()
+        M2_p.destroy()
+        A_p.destroy()
+
+        cands.sort(key=lambda item: item[0])
+        selected = cands[:n_modes]
+        if not selected:
+            out_dtype = np.float64 if symmetric else np.complex128
+            return np.empty(0, dtype=out_dtype), np.empty((n, 0), dtype=out_dtype)
+
+        evals_c = np.array([item[1] for item in selected], dtype=np.complex128)
+        evecs_c = np.column_stack([item[2] for item in selected]).astype(np.complex128, copy=False)
+        order = np.argsort(np.real(evals_c))
+        evals_c = evals_c[order]
+        evecs_c = evecs_c[:, order]
+        if symmetric:
+            return np.real(evals_c), np.real(evecs_c)
+        return evals_c, evecs_c
+
     def solve_eigen(
         self,
         K: sp.csr_matrix,
@@ -300,6 +416,12 @@ class PETScBackend(LinearBackend):
                 "Use SciPyBackend for eigenvalues or install slepc4py (`pip install -e .[slepc]`)."
             ) from exc
 
+        is_complex_petsc = np.issubdtype(self._PETSc.ScalarType, np.complexfloating)
+        if sigma is not None and not is_complex_petsc and abs(float(np.imag(sigma))) > 0.0:
+            return self._solve_eigen_real_complex_shift(
+                K, M, n_modes=n_modes, sigma=complex(sigma), symmetric=symmetric, SLEPc=SLEPc
+            )
+
         K_mat = self.to_petsc_mat(K)
         M_mat = self.to_petsc_mat(M)
 
@@ -308,7 +430,6 @@ class PETScBackend(LinearBackend):
         eps.setProblemType(SLEPc.EPS.ProblemType.GHEP if symmetric else SLEPc.EPS.ProblemType.GNHEP)
         eps.setDimensions(nev=n_modes)
         if sigma is not None:
-            is_complex_petsc = np.issubdtype(self._PETSc.ScalarType, np.complexfloating)
             eps.setWhichEigenpairs(SLEPc.EPS.Which.TARGET_MAGNITUDE)
             eps.setTarget(complex(sigma) if (not symmetric and is_complex_petsc) else float(np.real(sigma)))
             st = eps.getST()

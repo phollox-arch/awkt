@@ -44,27 +44,26 @@ except ImportError:  # pragma: no cover - fallback when numba is not installed
 
 
 @njit(parallel=True, cache=True)
-def compute_volume_kinematics_numba(
+def _compute_volume_kinematics_kernel(
     coords: NDArray[np.float64],
     conn: NDArray[np.int64],
     N_ref: NDArray[np.float64],
     dN_ref: NDArray[np.float64],
     quad_weights: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """Compute physical gradients, |J|*w, and quadrature coordinates in parallel.
-
-    Assumes ``spatial_dim == ref_dim`` (1, 2, or 3).
-    """
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compute physical gradients, |J|*w, qp_coords, and min_detJ per element in parallel."""
     n_elem = conn.shape[0]
     n_nodes = conn.shape[1]
     n_qp = N_ref.shape[0]
     dim = coords.shape[1]
 
-    grad_N = np.empty((n_elem, n_qp, n_nodes, dim), dtype=np.float64)
-    jxw = np.empty((n_elem, n_qp), dtype=np.float64)
+    grad_N = np.zeros((n_elem, n_qp, n_nodes, dim), dtype=np.float64)
+    jxw = np.zeros((n_elem, n_qp), dtype=np.float64)
     qp_coords = np.empty((n_elem, n_qp, dim), dtype=np.float64)
+    min_det_elem = np.empty(n_elem, dtype=np.float64)
 
     for e in prange(n_elem):
+        min_det = 1e308
         for q in range(n_qp):
             # Physical coordinates & Jacobian J[i, k] = dx_i / dxi_k
             J = np.zeros((dim, dim), dtype=np.float64)
@@ -84,9 +83,17 @@ def compute_volume_kinematics_numba(
             detJ = 0.0
             if dim == 1:
                 detJ = J[0, 0]
+                if detJ < min_det:
+                    min_det = detJ
+                if detJ <= 0.0:
+                    continue
                 invJ[0, 0] = 1.0 / detJ
             elif dim == 2:
                 detJ = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
+                if detJ < min_det:
+                    min_det = detJ
+                if detJ <= 0.0:
+                    continue
                 inv_det = 1.0 / detJ
                 invJ[0, 0] = J[1, 1] * inv_det
                 invJ[0, 1] = -J[0, 1] * inv_det
@@ -104,6 +111,10 @@ def compute_volume_kinematics_numba(
                 c21 = -(J[0, 0] * J[1, 2] - J[0, 2] * J[1, 0])
                 c22 = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
                 detJ = J[0, 0] * c00 + J[0, 1] * c01 + J[0, 2] * c02
+                if detJ < min_det:
+                    min_det = detJ
+                if detJ <= 0.0:
+                    continue
                 inv_det = 1.0 / detJ
                 # Transpose of cofactor matrix divided by detJ gives J^{-1}
                 invJ[0, 0] = c00 * inv_det
@@ -116,7 +127,7 @@ def compute_volume_kinematics_numba(
                 invJ[2, 1] = c12 * inv_det
                 invJ[2, 2] = c22 * inv_det
 
-            jxw[e, q] = abs(detJ) * quad_weights[q]
+            jxw[e, q] = detJ * quad_weights[q]
 
             # grad_N = (dN/dxi) * J^{-1} maps reference gradients to physical space
             for a in range(n_nodes):
@@ -125,7 +136,35 @@ def compute_volume_kinematics_numba(
                     for k in range(dim):
                         acc += dN_ref[q, a, k] * invJ[k, i]
                     grad_N[e, q, a, i] = acc
+        min_det_elem[e] = min_det
 
+    return grad_N, jxw, qp_coords, min_det_elem
+
+
+def compute_volume_kinematics_numba(
+    coords: NDArray[np.float64],
+    conn: NDArray[np.int64],
+    N_ref: NDArray[np.float64],
+    dN_ref: NDArray[np.float64],
+    quad_weights: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compute physical gradients, |J|*w, and quadrature coordinates, validating ``det(J) > 0``.
+
+    Assumes ``spatial_dim == ref_dim`` (1, 2, or 3). Raises ``ValueError`` if any
+    quadrature point has non-positive Jacobian determinant (inverted or degenerate cell).
+    """
+    grad_N, jxw, qp_coords, min_det_elem = _compute_volume_kinematics_kernel(
+        coords, conn, N_ref, dN_ref, quad_weights
+    )
+    if min_det_elem.size > 0:
+        bad = np.flatnonzero(min_det_elem <= 0.0)
+        if bad.size > 0:
+            first = int(bad[0])
+            raise ValueError(
+                f"Degenerate or inverted volume element detected at batch element index {first} "
+                f"(min det(J) = {float(min_det_elem[first]):.3e}). "
+                "Check element node ordering or run Geometry.check_quality()."
+            )
     return grad_N, jxw, qp_coords
 
 

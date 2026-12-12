@@ -278,16 +278,15 @@ def extract_interior_facets(
     return batches
 
 
-def extract_boundary_facets(
-    geometry: Geometry,
-    boundary_domains: Sequence[TagIdentifier],
-    volume_domains: Optional[Sequence[TagIdentifier]] = None,
-    quadrature_order: Optional[int] = None,
-) -> List[FacetBatchData]:
-    """Extract exterior boundary facets paired with their adjacent volume element ``L``."""
-    topo_dim = geometry.topological_dim
-    bdim = max(0, topo_dim - 1)
+_VolumeFacetLookup = Dict[Tuple[int, ...], List[Tuple[int, int, int, int, Tuple[int, ...]]]]
 
+
+def _build_volume_facet_lookup(
+    geometry: Geometry,
+    volume_domains: Optional[Sequence[TagIdentifier]] = None,
+) -> _VolumeFacetLookup:
+    """Build sorted-corner lookup mapping volume facets to ``(blk_idx, elem_id, lf_idx, tag_id, cnodes)``."""
+    topo_dim = geometry.topological_dim
     if volume_domains is None:
         vol_matches = [
             (blk_idx, np.arange(blk.n_elements, dtype=np.int64))
@@ -295,11 +294,7 @@ def extract_boundary_facets(
         ]
     else:
         vol_matches = geometry.get_element_indices(volume_domains, ref_dim=topo_dim)
-    if not vol_matches:
-        raise ValueError(f"No volume elements found for boundary facet extraction (volume_domains={volume_domains}).")
-
-    # Build lookup from sorted facet corner nodes -> volume element face
-    vol_facet_lookup: Dict[Tuple[int, ...], List[Tuple[int, int, int, int, Tuple[int, ...]]]] = {}
+    lookup: _VolumeFacetLookup = {}
     for blk_idx, elem_ids in vol_matches:
         blk = geometry.blocks[blk_idx]
         _ftype, local_facets = get_cell_facets(blk.cell_type)
@@ -310,7 +305,78 @@ def extract_boundary_facets(
             for lf_idx, lc in enumerate(local_facets):
                 cnodes = tuple(int(conn_e[c]) for c in lc)
                 key = tuple(sorted(cnodes))
-                vol_facet_lookup.setdefault(key, []).append((blk_idx, e_int, lf_idx, tag_id, cnodes))
+                lookup.setdefault(key, []).append((blk_idx, e_int, lf_idx, tag_id, cnodes))
+    return lookup
+
+
+def orient_boundary_normals_outward(
+    geometry: Geometry,
+    cell_type: str,
+    conn: NDArray[np.int64],
+    normals: NDArray[np.float64],
+    vol_facet_lookup: Optional[_VolumeFacetLookup] = None,
+) -> NDArray[np.float64]:
+    """Orient boundary quadrature unit normals outward from their adjacent volume elements.
+
+    Handles 1D endpoint ``'point'`` boundaries (setting ``+1``/``-1`` along x), 2D curve
+    boundaries (``'line2'``, ``'line3'``), and 3D surface boundaries (``'tri3'``, ``'tri6'``,
+    ``'quad4'``, ``'quad8'``, ``'quad9'``). Elements without a unique adjacent volume cell
+    (for example, internal baffles or standalone surface meshes) are left unchanged.
+    """
+    n_corners = _BOUNDARY_CORNER_COUNT.get(cell_type.lower())
+    if n_corners is None or conn.shape[0] == 0:
+        return normals
+
+    lookup = vol_facet_lookup if vol_facet_lookup is not None else _build_volume_facet_lookup(geometry)
+    if not lookup:
+        return normals
+
+    out = normals.copy()
+    matched_b: List[int] = []
+    elem_centroids: List[NDArray[np.float64]] = []
+    for e in range(conn.shape[0]):
+        key = tuple(sorted(int(n) for n in conn[e, :n_corners]))
+        candidates = lookup.get(key)
+        if candidates is not None and len(candidates) == 1:
+            v_blk_idx, v_e, _lf, _tag, _cn = candidates[0]
+            matched_b.append(e)
+            elem_centroids.append(geometry.coords[geometry.blocks[v_blk_idx].connectivity[v_e]].mean(axis=0))
+
+    if not matched_b:
+        return out
+
+    b_idx = np.asarray(matched_b, dtype=np.int64)
+    cent_arr = np.asarray(elem_centroids, dtype=np.float64)
+    face_centers = geometry.coords[conn[b_idx, :n_corners]].mean(axis=1)
+    outward_vec = face_centers - cent_arr  # (M, spatial_dim)
+
+    if cell_type.lower() == "point" and geometry.spatial_dim == 1:
+        signs = np.where(outward_vec[:, 0] >= 0.0, 1.0, -1.0)
+        out[b_idx, :, 0] = signs[:, None]
+        return out
+
+    dots = np.einsum("eqd,ed->eq", out[b_idx], outward_vec)
+    flip = dots < 0.0
+    if np.any(flip):
+        sub = out[b_idx]
+        sub[flip] *= -1.0
+        out[b_idx] = sub
+    return out
+
+
+def extract_boundary_facets(
+    geometry: Geometry,
+    boundary_domains: Sequence[TagIdentifier],
+    volume_domains: Optional[Sequence[TagIdentifier]] = None,
+    quadrature_order: Optional[int] = None,
+) -> List[FacetBatchData]:
+    """Extract exterior boundary facets paired with their adjacent volume element ``L``."""
+    topo_dim = geometry.topological_dim
+    bdim = max(0, topo_dim - 1)
+
+    vol_facet_lookup = _build_volume_facet_lookup(geometry, volume_domains=volume_domains)
+    if not vol_facet_lookup:
+        raise ValueError(f"No volume elements found for boundary facet extraction (volume_domains={volume_domains}).")
 
     bnd_matches = geometry.get_element_indices(boundary_domains, ref_dim=bdim)
     if not bnd_matches:

@@ -41,8 +41,10 @@ from awkt.dof.fields import DirichletBC
 from awkt.materials.material_db import Material, MaterialDB
 from awkt.mesh.facets import (
     FacetBatchData,
+    _build_volume_facet_lookup,
     extract_boundary_facets,
     extract_interior_facets,
+    orient_boundary_normals_outward,
 )
 from awkt.mesh.geometry import Geometry
 from awkt.mesh.quadrature import get_quadrature
@@ -161,6 +163,7 @@ class Assembler:
         topo_dim = geometry.topological_dim
         pending = []
         pending_facets = []
+        vol_facet_lookup = None
 
         for wf in self.weak_forms:
             if wf.is_interior_facet or wf.is_boundary_facet:
@@ -279,6 +282,11 @@ class Assembler:
                     if wf.is_boundary and not has_edge_field:
                         jxw, qp_coords, normals = compute_boundary_kinematics_numba(
                             geometry.coords, conn, N_ref, dN_ref, w_ref
+                        )
+                        if vol_facet_lookup is None:
+                            vol_facet_lookup = _build_volume_facet_lookup(geometry)
+                        normals = orient_boundary_normals_outward(
+                            geometry, blk.cell_type, conn, normals, vol_facet_lookup=vol_facet_lookup
                         )
                         grad_N = None
                     elif ref_elem.ref_dim == geometry.spatial_dim:

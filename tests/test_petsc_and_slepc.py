@@ -172,3 +172,38 @@ def test_slepc_nonsymmetric_and_navier_stokes_stability() -> None:
     assert np.real(ev_ns[0]) < 0.0
     d_dofs, _, _ = dm_ns.collect_dirichlet(bcs_ns)
     np.testing.assert_allclose(modes_ns[d_dofs, :], 0.0, atol=1e-14)
+
+
+def test_slepc_complex_shift_exact_on_real_scalar_petsc() -> None:
+    """PETScBackend.solve_eigen honors imaginary shifts even on real-scalar PETSc/SLEPc."""
+    import scipy.sparse as sp
+
+    _require_optional_pkg("petsc4py", "petsc")
+    _require_optional_pkg("slepc4py", "slepc")
+
+    # Block 2x2 real system with two complex-conjugate pairs: -0.1 +- 3.5j and -0.2 +- 10.0j
+    K = sp.csr_matrix(
+        np.array(
+            [
+                [-0.1, 3.5, 0.0, 0.0],
+                [-3.5, -0.1, 0.0, 0.0],
+                [0.0, 0.0, -0.2, 10.0],
+                [0.0, 0.0, -10.0, -0.2],
+            ],
+            dtype=np.float64,
+        )
+    )
+    M = sp.eye(4, format="csr", dtype=np.float64)
+    sigma = 0.0 + 3.5j
+
+    ev_sci, vec_sci = SciPyBackend().solve_eigen(K, M, n_modes=2, sigma=sigma, symmetric=False)
+    ev_sle, vec_sle = PETScBackend().solve_eigen(K, M, n_modes=2, sigma=sigma, symmetric=False)
+
+    assert ev_sle.size == 2
+    # Must recover the -0.1 +- 3.5j pair targeted by sigma=3.5j rather than falling back to real sigma=0
+    idx_sci = np.argsort(np.imag(ev_sci))
+    idx_sle = np.argsort(np.imag(ev_sle))
+    np.testing.assert_allclose(ev_sle[idx_sle], ev_sci[idx_sci], rtol=1e-10, atol=1e-10)
+    for j in range(2):
+        res = np.linalg.norm(K @ vec_sle[:, j] - ev_sle[j] * (M @ vec_sle[:, j]))
+        assert res < 1e-10
