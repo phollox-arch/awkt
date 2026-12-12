@@ -225,6 +225,12 @@ def _tet_quadrature(min_order: int) -> QuadratureRule:
 def get_quadrature(cell_type: str, min_order: int = 2) -> QuadratureRule:
     """Return a quadrature rule of at least ``min_order`` for ``cell_type``."""
     ctype = cell_type.lower()
+    if ctype == "point":
+        return QuadratureRule(
+            points=np.zeros((1, 0), dtype=np.float64),
+            weights=np.ones(1, dtype=np.float64),
+            order=0,
+        )
     if ctype in ("line2", "line3"):
         n1d = max(1, (min_order + 2) // 2)
         pts, wts = gauss_legendre_1d(n1d)

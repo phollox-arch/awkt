@@ -2,11 +2,11 @@
 
 AWKT includes five laminar incompressible Navier–Stokes examples under [`examples/`](../examples):
 
-1. [`lid_driven_cavity.py`](../examples/lid_driven_cavity.py) — steady 2D lid-driven cavity (`Re = 100`)
-2. [`backward_facing_step.py`](../examples/backward_facing_step.py) — steady 2D 1:2 backward-facing step (`Re = 100`)
-3. [`cylinder_flow_steady.py`](../examples/cylinder_flow_steady.py) — steady 2D eccentric cylinder in a long channel (`Re_D = 20`)
-4. [`cylinder_flow_transient.py`](../examples/cylinder_flow_transient.py) — transient 2D Von Kármán vortex street (`Re_D = 100`)
-5. [`pump_6blades_steady_mrf.py`](../examples/pump_6blades_steady_mrf.py) — steady 2D 6-blade centrifugal pump (Multiple Reference Frames)
+1. [`lid_driven_cavity.py`](../../examples/lid_driven_cavity.py) — steady 2D lid-driven cavity (`Re = 100`)
+2. [`backward_facing_step.py`](../../examples/backward_facing_step.py) — steady 2D 1:2 backward-facing step (`Re = 100`)
+3. [`cylinder_flow_steady.py`](../../examples/cylinder_flow_steady.py) — steady 2D eccentric cylinder in a long channel (`Re_D = 20`)
+4. [`cylinder_flow_transient.py`](../../examples/cylinder_flow_transient.py) — transient 2D Von Kármán vortex street (`Re_D = 100`)
+5. [`pump_6blades_steady_mrf.py`](../../examples/pump_6blades_steady_mrf.py) — steady 2D 6-blade centrifugal pump (Multiple Reference Frames)
 
 The first four use `IncompressibleNavierStokesForm("v", "p", ...)` and the pump combines `MRFNavierStokesForm` (`rotor_zone`) with `IncompressibleNavierStokesForm` (`stator_zone`), all using SUPG/PSPG/LSIC stabilization and exporting `.vtu` / `.pvd` files for ParaView.
 

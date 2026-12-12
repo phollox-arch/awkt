@@ -12,16 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Linear elasticity and monolithic coupled thermo-elasticity weak forms."""
+"""Linear elasticity, Neo-Hookean hyperelasticity, thermo-elasticity, and stress recovery."""
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple
 import numpy as np
 from numpy.typing import NDArray
 
 from awkt.mesh.geometry import TagIdentifier
 from awkt.weak_forms.base import ElementEvalContext, WeakForm
+
+if TYPE_CHECKING:
+    from awkt.dof.dof_manager import DOFManager
+    from awkt.materials.material_db import MaterialDB
+    from awkt.mesh.geometry import Geometry
 
 
 def _build_strain_displacement_B(
@@ -369,3 +374,311 @@ class ThermoElasticityForm(WeakForm):
         )
         M[:, n_u:, n_u:] = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho * cp, ctx.jxw)
         return M
+
+
+class NeoHookeanForm(WeakForm):
+    """Total-Lagrangian compressible Neo-Hookean hyperelasticity in 2D (plane strain) and 3D.
+
+    Minimizes strain energy:
+
+        Psi(F) = 0.5 * mu * (tr(F^T F) - 3) - mu * ln(J) + 0.5 * lam * (ln J)^2
+
+    with exact first Piola-Kirchhoff stress ``P = mu F + (lam ln J - mu) F^{-T}`` and
+    exact consistent 4th-order tangent modulus ``A = dP/dF``.
+
+    Material properties queried from ``MaterialDB``:
+        - ``E``: Young's modulus
+        - ``nu``: Poisson's ratio
+        - ``rho`` (optional, default 1.0): mass density
+        - ``body_force`` (optional, default 0): vector ``(d,)``
+    """
+
+    def __init__(
+        self,
+        field_name: str = "u",
+        domains: Sequence[TagIdentifier] = (),
+        name: str = "neohookean",
+        quadrature_order: Optional[int] = None,
+    ) -> None:
+        """Initialize finite-strain Neo-Hookean hyperelasticity weak form."""
+        super().__init__(
+            name=name,
+            fields=(field_name,),
+            domains=domains,
+            is_boundary=False,
+            quadrature_order=quadrature_order,
+            requires_material=True,
+        )
+        self.field_name = field_name
+        self._elast = LinearElasticityForm(field_name=field_name, domains=domains, name=name)
+
+    def _lame_params(self, ctx: ElementEvalContext) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Evaluate Lame parameters ``(lam, mu)`` at quadrature points."""
+        E = ctx.material.evaluate(
+            "E", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+        )
+        nu = ctx.material.evaluate(
+            "nu", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+        )
+        mu = 0.5 * E / (1.0 + nu)
+        lam = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+        return lam, mu
+
+    def _assemble_system(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble Total-Lagrangian Neo-Hookean residual and consistent tangent."""
+        if ctx.grad_N is None:
+            raise ValueError("NeoHookeanForm requires volume gradients grad_N.")
+        d = ctx.spatial_dim
+        if d not in (2, 3):
+            raise ValueError(f"NeoHookeanForm supports 2D and 3D only, got spatial_dim={d}.")
+
+        grad_u = ctx.field_gradients[self.field_name]  # (E, Q, d, d)
+        F = np.broadcast_to(np.eye(d, dtype=np.float64), grad_u.shape) + grad_u
+        detF = np.linalg.det(F)
+        if np.any(detF <= 0.0):
+            raise ValueError("Inverted element detected in NeoHookeanForm (det(F) <= 0).")
+        logJ = np.log(detF)
+        F_inv = np.linalg.inv(F)
+        F_inv_T = np.swapaxes(F_inv, -1, -2)
+
+        lam, mu = self._lame_params(ctx)
+        c = lam * logJ - mu
+        P = mu[..., None, None] * F + c[..., None, None] * F_inv_T  # (E, Q, d, d)
+
+        r_int = np.einsum("eqaj,eqij,eq->eai", ctx.grad_N, P, ctx.jxw).reshape(
+            ctx.n_elem, ctx.n_nodes * d
+        )
+        bf = self._elast._eval_body_force(ctx)
+        r_ext = np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw).reshape(ctx.n_elem, ctx.n_nodes * d)
+        Re = r_int - r_ext
+
+        if not compute_jacobian:
+            return None, Re
+
+        eye = np.eye(d, dtype=np.float64)
+        # A_{i J k L} = mu * d_{ik} d_{JL} + lam * F^{-T}_{iJ} F^{-T}_{kL} - c * F^{-T}_{iL} F^{-T}_{kJ}
+        A = (
+            mu[..., None, None, None, None] * np.einsum("ik,jl->ijkl", eye, eye)[None, None, ...]
+            + lam[..., None, None, None, None] * np.einsum("eqij,eqkl->eqijkl", F_inv_T, F_inv_T)
+            - c[..., None, None, None, None] * np.einsum("eqil,eqkj->eqijkl", F_inv_T, F_inv_T)
+        )
+        Ke = np.einsum("eqaj,eqijkl,eqbl,eq->eaibk", ctx.grad_N, A, ctx.grad_N, ctx.jxw).reshape(
+            ctx.n_elem, ctx.n_nodes * d, ctx.n_nodes * d
+        )
+        return Ke, Re
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return ``(Ke, Re)`` simultaneously for Neo-Hookean hyperelasticity."""
+        Ke, Re = self._assemble_system(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute Total-Lagrangian internal minus external nodal force residual."""
+        _, Re = self._assemble_system(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute consistent Total-Lagrangian tangent stiffness matrix."""
+        Ke, _ = self._assemble_system(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute consistent mass matrix reusing ``LinearElasticityForm``."""
+        return self._elast.compute_element_mass(ctx)
+
+
+def _stress_invariants(
+    sigma: NDArray[np.float64],
+    dim: int,
+    sigma_zz: Optional[NDArray[np.float64]] = None,
+) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute ``(von_mises, principal_stresses)`` from Voigt stress ``(..., n_voigt)``."""
+    if dim == 2:
+        sxx = sigma[..., 0]
+        syy = sigma[..., 1]
+        sxy = sigma[..., 2]
+        szz = sigma_zz if sigma_zz is not None else np.zeros_like(sxx)
+        vm = np.sqrt(
+            np.maximum(
+                0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * sxy * sxy,
+                0.0,
+            )
+        )
+        mats = np.zeros((*sxx.shape, 2, 2), dtype=np.float64)
+        mats[..., 0, 0] = sxx
+        mats[..., 1, 1] = syy
+        mats[..., 0, 1] = mats[..., 1, 0] = sxy
+        prin = np.linalg.eigvalsh(mats)[..., ::-1]
+        return vm, np.ascontiguousarray(prin)
+
+    sxx, syy, szz = sigma[..., 0], sigma[..., 1], sigma[..., 2]
+    sxy, syz, sxz = sigma[..., 3], sigma[..., 4], sigma[..., 5]
+    vm = np.sqrt(
+        np.maximum(
+            0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+            + 3.0 * (sxy * sxy + syz * syz + sxz * sxz),
+            0.0,
+        )
+    )
+    mats = np.zeros((*sxx.shape, 3, 3), dtype=np.float64)
+    mats[..., 0, 0], mats[..., 1, 1], mats[..., 2, 2] = sxx, syy, szz
+    mats[..., 0, 1] = mats[..., 1, 0] = sxy
+    mats[..., 1, 2] = mats[..., 2, 1] = syz
+    mats[..., 0, 2] = mats[..., 2, 0] = sxz
+    prin = np.linalg.eigvalsh(mats)[..., ::-1]
+    return vm, np.ascontiguousarray(prin)
+
+
+def compute_stress_strain(
+    geometry: "Geometry",
+    dof_manager: "DOFManager",
+    solution: NDArray[np.float64],
+    material_db: "MaterialDB",
+    field_name: str = "u",
+    domains: Optional[Sequence[TagIdentifier]] = None,
+    plane_stress: bool = False,
+    temp_field: Optional[str] = None,
+    weak_form: Optional[WeakForm] = None,
+    quadrature_order: Optional[int] = None,
+) -> Dict[str, NDArray[np.float64]]:
+    """Recover L2-projected nodal strain, Cauchy stress, von Mises stress, and principal stresses.
+
+    Supports both purely mechanical elasticity and coupled thermo-elasticity (when
+    ``temp_field`` is supplied and the material defines thermal expansion ``alpha``).
+
+    Returns:
+        Dictionary containing nodal arrays (ready for ``write_vtu(..., point_data=...)``):
+        ``"strain"``, ``"stress"``, ``"von_mises"``, and ``"principal_stresses"``.
+    """
+    from awkt.assembly.numba_kernels import compute_volume_kinematics_numba
+    from awkt.mesh.quadrature import get_quadrature
+    from awkt.mesh.reference_elements import get_reference_element
+
+    dim = geometry.spatial_dim
+    if dim not in (2, 3):
+        raise ValueError(f"compute_stress_strain supports 2D and 3D only, got spatial_dim={dim}.")
+    n_voigt = 3 if dim == 2 else 6
+
+    u_nodal = dof_manager.extract_field(solution, field_name)
+    T_nodal = dof_manager.extract_field(solution, temp_field) if temp_field is not None else None
+
+    lump_mass = np.zeros(geometry.n_nodes, dtype=np.float64)
+    strain_acc = np.zeros((geometry.n_nodes, n_voigt), dtype=np.float64)
+    stress_acc = np.zeros((geometry.n_nodes, n_voigt), dtype=np.float64)
+    szz_acc = np.zeros(geometry.n_nodes, dtype=np.float64) if dim == 2 else None
+
+    vol_blocks = geometry.get_blocks_by_dim(geometry.topological_dim)
+    tag_filter = set(geometry.resolve_tags(domains, dim=geometry.topological_dim)) if domains else None
+    wf_ref = weak_form if weak_form is not None else LinearElasticityForm(
+        field_name=field_name, domains=domains or (), plane_stress=plane_stress
+    )
+
+    for _blk_idx, blk in vol_blocks:
+        ref = get_reference_element(blk.cell_type)
+        order = quadrature_order if quadrature_order is not None else ref.default_quadrature_order
+        quad = get_quadrature(blk.cell_type, order)
+        N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
+        dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
+        w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
+
+        for tag_id in np.unique(blk.physical_tags):
+            tid = int(tag_id)
+            if tag_filter is not None and tid not in tag_filter:
+                continue
+            elem_ids = np.flatnonzero(blk.physical_tags == tid)
+            if elem_ids.size == 0:
+                continue
+            conn = np.ascontiguousarray(blk.connectivity[elem_ids], dtype=np.int64)
+            grad_N, jxw, qp_coords = compute_volume_kinematics_numba(
+                geometry.coords, conn, N_ref, dN_ref, w_ref
+            )
+            u_el = u_nodal[conn]  # (E, N, d)
+            grad_u = np.einsum("eai,eqaj->eqij", u_el, grad_N)
+
+            f_vals: Dict[str, NDArray[np.float64]] = {
+                field_name: np.einsum("qa,eai->eqi", N_ref, u_el)
+            }
+            if T_nodal is not None:
+                f_vals[temp_field] = np.einsum("qa,ea->eq", N_ref, T_nodal[conn])  # type: ignore[index]
+
+            mat = material_db.resolve(tid, wf_ref, geometry=geometry)
+            E_mod = mat.evaluate("E", conn.shape[0], N_ref.shape[0], fields=f_vals, coords=qp_coords)
+            nu = mat.evaluate("nu", conn.shape[0], N_ref.shape[0], fields=f_vals, coords=qp_coords)
+            D = _isotropic_elasticity_tensor(E_mod, nu, dim=dim, plane_stress=plane_stress)
+
+            if dim == 2:
+                eps = np.stack(
+                    (grad_u[:, :, 0, 0], grad_u[:, :, 1, 1], grad_u[:, :, 0, 1] + grad_u[:, :, 1, 0]),
+                    axis=-1,
+                )
+            else:
+                eps = np.stack(
+                    (
+                        grad_u[:, :, 0, 0],
+                        grad_u[:, :, 1, 1],
+                        grad_u[:, :, 2, 2],
+                        grad_u[:, :, 0, 1] + grad_u[:, :, 1, 0],
+                        grad_u[:, :, 1, 2] + grad_u[:, :, 2, 1],
+                        grad_u[:, :, 0, 2] + grad_u[:, :, 2, 0],
+                    ),
+                    axis=-1,
+                )
+
+            sigma = np.einsum("eqij,eqj->eqi", D, eps)
+            szz_qp: Optional[NDArray[np.float64]] = None
+            if dim == 2:
+                if plane_stress:
+                    szz_qp = np.zeros_like(sigma[:, :, 0])
+                else:
+                    szz_qp = nu * (sigma[:, :, 0] + sigma[:, :, 1])
+
+            if T_nodal is not None and mat.has("alpha"):
+                alpha = mat.evaluate("alpha", conn.shape[0], N_ref.shape[0], fields=f_vals, coords=qp_coords)
+                T_ref = mat.evaluate("T_ref", conn.shape[0], N_ref.shape[0], fields=f_vals, coords=qp_coords, default=0.0)
+                dT = f_vals[temp_field] - T_ref  # type: ignore[index]
+                if dim == 2:
+                    beta = E_mod / (1.0 - nu) if plane_stress else E_mod / (1.0 - 2.0 * nu)
+                    sigma[:, :, 0] -= beta * alpha * dT
+                    sigma[:, :, 1] -= beta * alpha * dT
+                    if not plane_stress and szz_qp is not None:
+                        szz_qp = szz_qp - (E_mod * alpha * dT)
+                else:
+                    beta = E_mod / (1.0 - 2.0 * nu)
+                    sigma[:, :, 0] -= beta * alpha * dT
+                    sigma[:, :, 1] -= beta * alpha * dT
+                    sigma[:, :, 2] -= beta * alpha * dT
+
+            # Row-sum lumped L2 projection weights w_ea = sum_q N_{q,a} jxw_{e,q}
+            w_ea = np.einsum("qa,eq->ea", N_ref, jxw)
+            eps_ea = np.einsum("qa,eqi,eq->eai", N_ref, eps, jxw)
+            sig_ea = np.einsum("qa,eqi,eq->eai", N_ref, sigma, jxw)
+            np.add.at(lump_mass, conn, w_ea)
+            np.add.at(strain_acc, conn, eps_ea)
+            np.add.at(stress_acc, conn, sig_ea)
+            if dim == 2 and szz_acc is not None and szz_qp is not None:
+                np.add.at(szz_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, szz_qp, jxw))
+
+    active = lump_mass > 0.0
+    strain_nodal = np.zeros_like(strain_acc)
+    stress_nodal = np.zeros_like(stress_acc)
+    strain_nodal[active] = strain_acc[active] / lump_mass[active, None]
+    stress_nodal[active] = stress_acc[active] / lump_mass[active, None]
+
+    szz_nodal: Optional[NDArray[np.float64]] = None
+    if dim == 2 and szz_acc is not None:
+        szz_nodal = np.zeros(geometry.n_nodes, dtype=np.float64)
+        szz_nodal[active] = szz_acc[active] / lump_mass[active]
+
+    vm_nodal, prin_nodal = _stress_invariants(stress_nodal, dim=dim, sigma_zz=szz_nodal)
+    return {
+        "strain": strain_nodal,
+        "stress": stress_nodal,
+        "von_mises": vm_nodal,
+        "principal_stresses": prin_nodal,
+    }

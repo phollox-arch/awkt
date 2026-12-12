@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 
 from awkt.assembly.numba_kernels import (
     compute_boundary_kinematics_numba,
+    compute_manifold_kinematics_numba,
     compute_volume_kinematics_numba,
     map_elem_to_csr_numba,
     scatter_colored_matrix_numba,
@@ -35,7 +36,7 @@ from awkt.assembly.sparsity import (
     build_csr_pattern,
     greedy_element_coloring,
 )
-from awkt.dof.dof_manager import DOFManager
+from awkt.dof.dof_manager import _CELL_EDGES, DOFManager
 from awkt.dof.fields import DirichletBC
 from awkt.materials.material_db import Material, MaterialDB
 from awkt.mesh.facets import (
@@ -68,6 +69,49 @@ class _AssemblyBatch:
     qp_coords: NDArray[np.float64]
     normals: Optional[NDArray[np.float64]]
     ref_dim: int
+    tangents: Optional[NDArray[np.float64]] = None
+    edge_basis: Optional[Dict[str, NDArray[np.float64]]] = None
+    edge_curl: Optional[Dict[str, NDArray[np.float64]]] = None
+    edge_dofs_map: Optional[Dict[str, NDArray[np.int64]]] = None
+
+
+def _compute_nedelec_basis(
+    cell_type: str,
+    N_ref: NDArray[np.float64],
+    grad_N: NDArray[np.float64],
+    edge_signs: NDArray[np.float64],
+    tangents: Optional[NDArray[np.float64]] = None,
+) -> Tuple[NDArray[np.float64], Optional[NDArray[np.float64]]]:
+    """Compute Whitney 1-form H(curl) edge basis ``(E, Q, n_edges, d)`` and curl."""
+    if cell_type not in _CELL_EDGES:
+        raise ValueError(f"Unsupported edge element topology '{cell_type}'.")
+    local_edges = _CELL_EDGES[cell_type]
+    gN_phys = np.einsum("eqar,eqrd->eqad", grad_N, tangents) if tangents is not None else grad_N
+    E, Q, _N, d = gN_phys.shape
+    n_le = len(local_edges)
+
+    W = np.empty((E, Q, n_le, d), dtype=np.float64)
+    for k, (a, b) in enumerate(local_edges):
+        W[:, :, k, :] = edge_signs[:, None, k, None] * (
+            N_ref[None, :, a, None] * gN_phys[:, :, b, :]
+            - N_ref[None, :, b, None] * gN_phys[:, :, a, :]
+        )
+
+    curl_W: Optional[NDArray[np.float64]] = None
+    if cell_type == "tet4" or (cell_type == "tri3" and d == 3):
+        curl_W = np.empty((E, Q, n_le, 3), dtype=np.float64)
+        for k, (a, b) in enumerate(local_edges):
+            curl_W[:, :, k, :] = 2.0 * edge_signs[:, None, k, None] * np.cross(
+                gN_phys[:, :, a, :], gN_phys[:, :, b, :]
+            )
+    elif cell_type == "tri3" and d == 2:
+        curl_W = np.empty((E, Q, n_le), dtype=np.float64)
+        for k, (a, b) in enumerate(local_edges):
+            curl_W[:, :, k] = 2.0 * edge_signs[:, None, k] * (
+                gN_phys[:, :, a, 0] * gN_phys[:, :, b, 1]
+                - gN_phys[:, :, a, 1] * gN_phys[:, :, b, 0]
+            )
+    return W, curl_W
 
 
 @dataclass
@@ -190,7 +234,10 @@ class Assembler:
                     )
                 continue
 
-            target_dim = max(0, topo_dim - 1) if wf.is_boundary else topo_dim
+            if wf.manifold_dim is not None:
+                target_dim = wf.manifold_dim
+            else:
+                target_dim = max(0, topo_dim - 1) if wf.is_boundary else topo_dim
             matches = geometry.get_element_indices(wf.domains, ref_dim=target_dim)
             if not matches and wf.is_boundary:
                 matches = geometry.get_element_indices(wf.domains, ref_dim=None)
@@ -199,6 +246,8 @@ class Assembler:
                     f"WeakForm '{wf.name}' found no matching elements for domains {wf.domains} "
                     f"(expected ref_dim={target_dim})."
                 )
+
+            has_edge_field = any(dof_manager.fields[fn].location == "edge" for fn in wf.fields)
 
             for blk_idx, elem_ids in matches:
                 blk = geometry.blocks[blk_idx]
@@ -226,21 +275,47 @@ class Assembler:
                     dN_ref = np.ascontiguousarray(ref_elem.shape_gradients(xi), dtype=np.float64)
                     w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
 
-                    if wf.is_boundary:
+                    tangents: Optional[NDArray[np.float64]] = None
+                    if wf.is_boundary and not has_edge_field:
                         jxw, qp_coords, normals = compute_boundary_kinematics_numba(
                             geometry.coords, conn, N_ref, dN_ref, w_ref
                         )
                         grad_N = None
-                    else:
-                        if ref_elem.ref_dim != geometry.spatial_dim:
-                            raise ValueError(
-                                f"Volume WeakForm '{wf.name}' requires spatial_dim == ref_dim, "
-                                f"got spatial_dim={geometry.spatial_dim}, ref_dim={ref_elem.ref_dim}."
-                            )
+                    elif ref_elem.ref_dim == geometry.spatial_dim:
                         grad_N, jxw, qp_coords = compute_volume_kinematics_numba(
                             geometry.coords, conn, N_ref, dN_ref, w_ref
                         )
                         normals = None
+                    elif wf.manifold_dim is not None or (wf.is_boundary and has_edge_field):
+                        grad_N, jxw, qp_coords, normals, tangents = compute_manifold_kinematics_numba(
+                            geometry.coords, conn, N_ref, dN_ref, w_ref
+                        )
+                    else:
+                        raise ValueError(
+                            f"Volume WeakForm '{wf.name}' requires spatial_dim == ref_dim "
+                            f"(or manifold_dim set), got spatial_dim={geometry.spatial_dim}, ref_dim={ref_elem.ref_dim}."
+                        )
+
+                    edge_basis_dict: Optional[Dict[str, NDArray[np.float64]]] = None
+                    edge_curl_dict: Optional[Dict[str, NDArray[np.float64]]] = None
+                    edge_dofs_dict: Optional[Dict[str, NDArray[np.int64]]] = None
+                    if has_edge_field and grad_N is not None:
+                        edge_basis_dict = {}
+                        edge_curl_dict = {}
+                        edge_dofs_dict = {}
+                        for fn in wf.fields:
+                            fld = dof_manager.fields[fn]
+                            if fld.location == "edge":
+                                f_edofs, f_signs = dof_manager.resolve_edge_dofs_and_signs(
+                                    fn, conn, blk.cell_type, blk_idx=blk_idx, elem_ids=sub_elem_ids
+                                )
+                                W_e, cW_e = _compute_nedelec_basis(
+                                    blk.cell_type, N_ref, grad_N, f_signs, tangents=tangents
+                                )
+                                edge_basis_dict[fn] = W_e
+                                if cW_e is not None:
+                                    edge_curl_dict[fn] = cW_e
+                                edge_dofs_dict[fn] = f_edofs
 
                     color_offsets, color_elems = greedy_element_coloring(edofs, dof_manager.n_dofs)
                     pending.append(
@@ -259,6 +334,10 @@ class Assembler:
                             qp_coords,
                             normals,
                             ref_elem.ref_dim,
+                            tangents,
+                            edge_basis_dict,
+                            edge_curl_dict,
+                            edge_dofs_dict,
                         )
                     )
 
@@ -280,6 +359,10 @@ class Assembler:
             qp_coords,
             normals,
             ref_dim,
+            tangents,
+            edge_basis_dict,
+            edge_curl_dict,
+            edge_dofs_dict,
         ) in pending:
             slots = map_elem_to_csr_numba(edofs, self.pattern.indptr, self.pattern.indices)
             self._batches.append(
@@ -299,6 +382,10 @@ class Assembler:
                     qp_coords=qp_coords,
                     normals=normals,
                     ref_dim=ref_dim,
+                    tangents=tangents,
+                    edge_basis=edge_basis_dict,
+                    edge_curl=edge_curl_dict,
+                    edge_dofs_map=edge_dofs_dict,
                 )
             )
 
@@ -375,6 +462,29 @@ class Assembler:
                     field_values[fname] = np.einsum("qa,eac->eqc", batch.N_ref, u_elem)
                     if compute_gradients and batch.grad_N is not None:
                         field_gradients[fname] = np.einsum("eqad,eac->eqcd", batch.grad_N, u_elem)
+            elif fld.location == "edge":
+                assert batch.edge_dofs_map is not None and batch.edge_basis is not None
+                edofs_e = batch.edge_dofs_map[fname]  # (E, n_le * C)
+                u_edge = vec[edofs_e]
+                W_e = batch.edge_basis[fname]  # (E, Q, n_le, d)
+                if fld.n_components == 1:
+                    field_values[fname] = np.einsum("eqkd,ek->eqd", W_e, u_edge)
+                    if compute_gradients and batch.edge_curl is not None and fname in batch.edge_curl:
+                        cW = batch.edge_curl[fname]
+                        if cW.ndim == 3:
+                            field_gradients[fname] = np.einsum("eqk,ek->eq", cW, u_edge)
+                        else:
+                            field_gradients[fname] = np.einsum("eqkd,ek->eqd", cW, u_edge)
+                else:
+                    n_le = W_e.shape[2]
+                    u_ec = u_edge.reshape(n_elem, n_le, fld.n_components)
+                    field_values[fname] = np.einsum("eqkd,ekc->eqcd", W_e, u_ec)
+                    if compute_gradients and batch.edge_curl is not None and fname in batch.edge_curl:
+                        cW = batch.edge_curl[fname]
+                        if cW.ndim == 3:
+                            field_gradients[fname] = np.einsum("eqk,ekc->eqc", cW, u_ec)
+                        else:
+                            field_gradients[fname] = np.einsum("eqkd,ekc->eqcd", cW, u_ec)
             else:
                 edofs = self.dof_manager.elem_dofs[fname][batch.blk_idx][batch.elem_ids]  # (E, C)
                 u_elem = vec[edofs]
@@ -431,6 +541,9 @@ class Assembler:
             time=time,
             field_values_prev=field_values_prev,
             dt=dt,
+            tangents=batch.tangents,
+            edge_basis=batch.edge_basis,
+            edge_curl=batch.edge_curl,
         )
 
     def _eval_facet_field_trace(

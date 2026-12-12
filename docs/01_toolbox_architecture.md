@@ -1,0 +1,60 @@
+# 01 — Core Architecture, Meshes, Materials & Solvers
+
+AWKT separates **geometry**, **field discretization**, **material properties**, **physics weak forms**, **global assembly**, and **linear/nonlinear/transient/modal solvers** into clean, composable building blocks.
+
+---
+
+## 1. Geometry & Reference Elements (`awkt.mesh`)
+
+`Geometry` stores vertex coordinates `coords`, typed `ElementBlock` arrays (`connectivity`, `physical_tags`), and `physical_names` mapping human-readable group names (`"fluid"`, `"inlet"`, `"walls"`) to `(tag_id, ref_dim)` pairs.
+
+Supported reference element topologies:
+- **0D**: `point` (boundary pins and point loads on 1D structural meshes)
+- **1D**: `line2`, `line3` (1D domains, 2D boundary edges, or embedded 3D beams/pipes via `manifold_dim=1`)
+- **2D**: `tri3`, `tri6`, `quad4`, `quad8`, `quad9` (2D domains, 3D boundary surfaces, or embedded 3D shells via `manifold_dim=2`)
+- **3D**: `tet4`, `tet10`, `hex8`, `hex20`, `hex27`
+
+Meshes can be constructed programmatically or imported from Gmsh `.msh` files via `read_gmsh` (powered by `meshio`).
+
+---
+
+## 2. Fields & DOF Management (`awkt.dof`)
+
+`Field` and `DOFManager` allocate monolithic global DOF vectors across any combination of single-physics or multiphysics domains:
+
+- **Nodal H¹ Lagrange (`location="nodal"`)**: Scalar (`n_components=1`), vector (`2` or `3`), or structural/multi-DOF (`3` in 2D frames, `6` in 3D beams/pipes/shells).
+- **Piecewise-Constant Element DG0 (`location="element"`)**: Cell-centered fields, including 2nd-order tensors via `Field.tensor(name, dim, location="element", symmetric=...)`, packed/unpacked with `flat_to_tensor` and `tensor_to_flat`.
+- **H(curl) Nédélec Whitney Edge Elements (`location="edge"`)**: Tangential edge circulation DOFs (`Field.edge(...)`) on `tri3` and `tet4` meshes for 3D magnetostatics and RF microwaves.
+- **Embedded Manifolds (`manifold_dim`)**: Allows beams/pipes (`manifold_dim=1`) or 3D shells (`manifold_dim=2`) to live independently or alongside 3D solid blocks.
+- **Dirichlet Conditions (`DirichletBC`)**: Accepts constants, vectors, or spatial/time callables `fn(coords, time)` on nodal boundaries (including per-component selection) as well as tangential circulation projections on edge fields.
+
+---
+
+## 3. Material Database & `CoolProp` (`awkt.materials`)
+
+`MaterialDB` binds `Material` definitions to `(domain, weak_form)` pairs (`mdb.assign(domain, wf, mat_name)`). Every property may be:
+- A constant scalar, vector, or tensor; or
+- A dynamic callable of `(fields, coords, time)` with finite-difference field derivatives (`evaluate_derivative`) automatically propagated into analytical Jacobians.
+
+Built-in presets via `MaterialDB.with_defaults([...])` cover `"water"`, `"air"`, `"steel"`, `"aluminum"`, and `"copper"`. When `CoolProp` is installed:
+- `add_coolprop_material(...)` wraps single-phase `PropsSI` lookups in `(T, P)` or `(H, P)` space.
+- `add_coolprop_boiling_material(...)` provides two-phase-safe `(H, P)` properties (`rho`, `mu`, `k`, `cp`, `T`, `quality`, `phase`) with optional `enthalpy_smoothing` across saturation boundaries.
+
+---
+
+## 4. Assembly & Weak Forms (`awkt.assembly`, `awkt.weak_forms`)
+
+`Assembler` compiles per-`(weak_form, block, tag)` evaluation batches with parallel Numba isoparametric kinematics (`compute_volume_kinematics_numba`, `compute_boundary_kinematics_numba`, `compute_manifold_kinematics_numba`), greedy element coloring for race-free CSR scatter, and optional interior/boundary facet trace assembly (`FacetEvalContext`) for discontinuous/upwind methods.
+
+Multiple `WeakForm` objects targeting the same field and domain are accumulated **additively** into `R` and `J`, making multiphysics couplings (conduction + radiation + Joule heating + boundary conditions) completely modular.
+
+---
+
+## 5. Solvers, Backends & Postprocessing (`awkt.solvers`, `awkt.io`)
+
+- **`LinearStaticSolver`**: Direct/iterative solve of linear problems (`K u = f`).
+- **`NewtonRaphsonSolver`**: Full/modified Newton (`jacobian_rebuild_freq` with LU caching), backtracking line search, iteration residual logging (`verbose=True`/`False`), and external progress `callback(it, norm, u)`.
+- **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`), plus `callback`.
+- **`EigenSolver`**: Generalized symmetric/unsymmetric modal problems `K phi = lambda M phi` (structural modes, Laplacian eigenvalues, waveguide cutoff modes).
+- **Linear Backends**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with optional `"ilu"` or `"jacobi"` preconditioners) and optional `PETScBackend`.
+- **VTK / ParaView Output**: `write_vtu` exports nodal and cell data (auto-padding 2D coordinates to 3D VTK points) and `write_pvd` builds transient time-series collections.

@@ -1,6 +1,6 @@
 # Example: Coupled Thermo-Elastic Plate (`thermoelastic_plate.py`)
 
-This example demonstrates a monolithic nonlinear coupled thermo-elasticity simulation on a two-material 2D plate using [`examples/thermoelastic_plate.py`](../examples/thermoelastic_plate.py).
+This example demonstrates a monolithic nonlinear coupled thermo-elasticity simulation on a two-material 2D plate using [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
 
 ## Geometry & Mesh
 

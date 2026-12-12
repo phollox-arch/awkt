@@ -197,6 +197,121 @@ def compute_boundary_kinematics_numba(
 
 
 @njit(parallel=True, cache=True)
+def compute_manifold_kinematics_numba(
+    coords: NDArray[np.float64],
+    conn: NDArray[np.int64],
+    N_ref: NDArray[np.float64],
+    dN_ref: NDArray[np.float64],
+    quad_weights: NDArray[np.float64],
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]:
+    """Compute local orthonormal tangent frame, surface/curve gradients, measure, and normals.
+
+    Supports embedded 1D curves in 2D/3D (beams, pipes) and 2D surfaces in 3D (shells).
+    Returns ``(grad_N_local, jxw, qp_coords, normals, tangents)`` where
+    ``grad_N_local`` has shape ``(E, Q, N, ref_dim)`` and ``tangents`` has shape
+    ``(E, Q, ref_dim, spatial_dim)``.
+    """
+    n_elem = conn.shape[0]
+    n_nodes = conn.shape[1]
+    n_qp = N_ref.shape[0]
+    spatial_dim = coords.shape[1]
+    ref_dim = dN_ref.shape[2]
+
+    grad_N = np.zeros((n_elem, n_qp, n_nodes, ref_dim), dtype=np.float64)
+    jxw = np.empty((n_elem, n_qp), dtype=np.float64)
+    qp_coords = np.empty((n_elem, n_qp, spatial_dim), dtype=np.float64)
+    normals = np.zeros((n_elem, n_qp, spatial_dim), dtype=np.float64)
+    tangents = np.zeros((n_elem, n_qp, ref_dim, spatial_dim), dtype=np.float64)
+
+    for e in prange(n_elem):
+        for q in range(n_qp):
+            J = np.zeros((spatial_dim, ref_dim), dtype=np.float64)
+            for i in range(spatial_dim):
+                qp_coords[e, q, i] = 0.0
+
+            for a in range(n_nodes):
+                nid = conn[e, a]
+                n_val = N_ref[q, a]
+                for i in range(spatial_dim):
+                    x_ai = coords[nid, i]
+                    qp_coords[e, q, i] += n_val * x_ai
+                    for k in range(ref_dim):
+                        J[i, k] += x_ai * dN_ref[q, a, k]
+
+            if ref_dim == 1:
+                norm_sq = 0.0
+                for i in range(spatial_dim):
+                    norm_sq += J[i, 0] * J[i, 0]
+                norm = np.sqrt(norm_sq)
+                jxw[e, q] = norm * quad_weights[q]
+                if norm > 0.0:
+                    inv_l = 1.0 / norm
+                    for i in range(spatial_dim):
+                        tangents[e, q, 0, i] = J[i, 0] * inv_l
+                    for a in range(n_nodes):
+                        grad_N[e, q, a, 0] = dN_ref[q, a, 0] * inv_l
+                    if spatial_dim == 2:
+                        normals[e, q, 0] = -tangents[e, q, 0, 1]
+                        normals[e, q, 1] = tangents[e, q, 0, 0]
+                    elif spatial_dim == 3:
+                        tx, ty, tz = tangents[e, q, 0, 0], tangents[e, q, 0, 1], tangents[e, q, 0, 2]
+                        # Pick reference axis least aligned with t to form deterministic unit normal
+                        rx, ry, rz = 0.0, 0.0, 1.0
+                        if abs(tz) > 0.9:
+                            rx, ry, rz = 0.0, 1.0, 0.0
+                        nx = ry * tz - rz * ty
+                        ny = rz * tx - rx * tz
+                        nz = rx * ty - ry * tx
+                        n_len = np.sqrt(nx * nx + ny * ny + nz * nz)
+                        if n_len > 0.0:
+                            normals[e, q, 0] = nx / n_len
+                            normals[e, q, 1] = ny / n_len
+                            normals[e, q, 2] = nz / n_len
+            elif ref_dim == 2 and spatial_dim == 3:
+                cx = J[1, 0] * J[2, 1] - J[2, 0] * J[1, 1]
+                cy = J[2, 0] * J[0, 1] - J[0, 0] * J[2, 1]
+                cz = J[0, 0] * J[1, 1] - J[1, 0] * J[0, 1]
+                area = np.sqrt(cx * cx + cy * cy + cz * cz)
+                jxw[e, q] = area * quad_weights[q]
+                if area > 0.0:
+                    nx, ny, nz = cx / area, cy / area, cz / area
+                    normals[e, q, 0], normals[e, q, 1], normals[e, q, 2] = nx, ny, nz
+
+                    g0_norm = np.sqrt(J[0, 0] * J[0, 0] + J[1, 0] * J[1, 0] + J[2, 0] * J[2, 0])
+                    e1x, e1y, e1z = J[0, 0] / g0_norm, J[1, 0] / g0_norm, J[2, 0] / g0_norm
+                    # e2 = n x e1 completes right-handed orthonormal surface basis
+                    e2x = ny * e1z - nz * e1y
+                    e2y = nz * e1x - nx * e1z
+                    e2z = nx * e1y - ny * e1x
+                    tangents[e, q, 0, 0], tangents[e, q, 0, 1], tangents[e, q, 0, 2] = e1x, e1y, e1z
+                    tangents[e, q, 1, 0], tangents[e, q, 1, 1], tangents[e, q, 1, 2] = e2x, e2y, e2z
+
+                    # 2x2 Jacobian in local (e1, e2) coordinates
+                    j00 = e1x * J[0, 0] + e1y * J[1, 0] + e1z * J[2, 0]
+                    j01 = e1x * J[0, 1] + e1y * J[1, 1] + e1z * J[2, 1]
+                    j10 = e2x * J[0, 0] + e2y * J[1, 0] + e2z * J[2, 0]
+                    j11 = e2x * J[0, 1] + e2y * J[1, 1] + e2z * J[2, 1]
+                    inv_det = 1.0 / (j00 * j11 - j01 * j10)
+                    inv00 = j11 * inv_det
+                    inv01 = -j01 * inv_det
+                    inv10 = -j10 * inv_det
+                    inv11 = j00 * inv_det
+                    for a in range(n_nodes):
+                        d0 = dN_ref[q, a, 0]
+                        d1 = dN_ref[q, a, 1]
+                        grad_N[e, q, a, 0] = d0 * inv00 + d1 * inv10
+                        grad_N[e, q, a, 1] = d0 * inv01 + d1 * inv11
+
+    return grad_N, jxw, qp_coords, normals, tangents
+
+
+@njit(parallel=True, cache=True)
 def map_elem_to_csr_numba(
     elem_dofs: NDArray[np.int64],
     indptr: NDArray[np.int64],

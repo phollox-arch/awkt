@@ -71,6 +71,9 @@ class ElementEvalContext:
     time: float = 0.0
     field_values_prev: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
     dt: Optional[float] = None
+    tangents: Optional[NDArray[np.float64]] = None
+    edge_basis: Optional[Dict[str, NDArray[np.float64]]] = None
+    edge_curl: Optional[Dict[str, NDArray[np.float64]]] = None
 
 
 @dataclass
@@ -142,6 +145,7 @@ class WeakForm(ABC):
         is_interior_facet: bool = False,
         is_boundary_facet: bool = False,
         volume_domains: Optional[Sequence[TagIdentifier]] = None,
+        manifold_dim: Optional[int] = None,
     ) -> None:
         """Store weak form metadata, active fields, target domains, and integration order."""
         mode_count = int(bool(is_boundary)) + int(bool(is_interior_facet)) + int(bool(is_boundary_facet))
@@ -160,6 +164,7 @@ class WeakForm(ABC):
         )
         self.quadrature_order = quadrature_order
         self.requires_material = bool(requires_material)
+        self.manifold_dim = int(manifold_dim) if manifold_dim is not None else None
 
     @abstractmethod
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:

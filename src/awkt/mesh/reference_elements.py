@@ -348,10 +348,37 @@ class SimplexLagrangeElement(ReferenceElement):
         return np.vstack((verts, mids))
 
 
+class PointElement(ReferenceElement):
+    """0D vertex/point element for boundary nodes and point constraints on 1D manifolds."""
+
+    def __init__(self) -> None:
+        """Initialize 0D single-node point reference element."""
+        self.cell_type = "point"
+        self.ref_dim = 0
+        self.n_nodes = 1
+        self.polynomial_order = 0
+        self.default_quadrature_order = 0
+
+    def shape_functions(self, xi: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate constant unity shape function at 0D reference point."""
+        n_qp = int(np.atleast_2d(xi).shape[0])
+        return np.ones((n_qp, 1), dtype=np.float64)
+
+    def shape_gradients(self, xi: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Return empty (n_qp, 1, 0) gradients for 0D point element."""
+        n_qp = int(np.atleast_2d(xi).shape[0])
+        return np.empty((n_qp, 1, 0), dtype=np.float64)
+
+    def reference_nodes(self) -> NDArray[np.float64]:
+        """Return empty (1, 0) reference coordinate array."""
+        return np.empty((1, 0), dtype=np.float64)
+
+
 _REF_COORDS_LINEAR = np.array([-1.0, 1.0], dtype=np.float64)
 _REF_COORDS_QUAD = np.array([-1.0, 1.0, 0.0], dtype=np.float64)
 
 _ELEMENT_REGISTRY: Dict[str, ReferenceElement] = {
+    "point": PointElement(),
     "line2": TensorProductLagrangeElement("line2", 1, 1, ((0,), (1,)), _REF_COORDS_LINEAR),
     "line3": TensorProductLagrangeElement("line3", 1, 2, ((0,), (1,), (2,)), _REF_COORDS_QUAD),
     "tri3": SimplexLagrangeElement(2, 1),

@@ -1,6 +1,6 @@
 # How to Run AWKT (From Gmsh to ParaView)
 
-Right now, **AWKT is a Python library** (similar to FEniCS), not a standalone CLI application with YAML/config files. To run a simulation, you write a `.py` script that loads your mesh, sets materials and physics, solves, and exports results for visualization—just like [`examples/thermoelastic_plate.py`](../examples/thermoelastic_plate.py).
+Right now, **AWKT is a Python library** (similar to FEniCS), not a standalone CLI application with YAML/config files. To run a simulation, you write a `.py` script that loads your mesh, sets materials and physics, solves, and exports results for visualization—just like [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
 
 ---
 

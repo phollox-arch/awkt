@@ -26,7 +26,7 @@ from awkt.mesh.geometry import TagIdentifier
 
 
 DirichletValue = Union[float, int, Sequence[float], NDArray[np.float64], Callable]
-FieldLocation = Literal["nodal", "element"]
+FieldLocation = Literal["nodal", "element", "edge"]
 
 
 @dataclass(frozen=True)
@@ -52,11 +52,14 @@ class Field:
     location: FieldLocation = "nodal"
     tensor_shape: Optional[Tuple[int, ...]] = None
     symmetric: bool = False
+    manifold_dim: Optional[int] = None
 
     def __post_init__(self) -> None:
         """Validate component count, location, tensor metadata, and domain tags."""
-        if self.location not in ("nodal", "element"):
-            raise ValueError(f"Field '{self.name}' location must be 'nodal' or 'element', got '{self.location}'.")
+        if self.location not in ("nodal", "element", "edge"):
+            raise ValueError(
+                f"Field '{self.name}' location must be 'nodal', 'element', or 'edge', got '{self.location}'."
+            )
         if self.tensor_shape is not None:
             tshape = tuple(int(s) for s in self.tensor_shape)
             if any(s < 1 for s in tshape):
@@ -106,6 +109,24 @@ class Field:
             location=location,
             tensor_shape=(dim, dim),
             symmetric=symmetric,
+        )
+
+    @classmethod
+    def edge(
+        cls,
+        name: str,
+        n_components: int = 1,
+        domains: Optional[Sequence[TagIdentifier]] = None,
+        manifold_dim: Optional[int] = None,
+    ) -> "Field":
+        """Create an H(curl) Nedelec edge-circulation ``Field``."""
+        dom_tuple = tuple(domains) if domains is not None else None
+        return cls(
+            name=name,
+            n_components=n_components,
+            domains=dom_tuple,
+            location="edge",
+            manifold_dim=manifold_dim,
         )
 
 

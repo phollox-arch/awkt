@@ -17,10 +17,38 @@
 from awkt.weak_forms.base import ElementEvalContext, FacetEvalContext, WeakForm
 from awkt.weak_forms.boundary import NeumannFluxForm, RobinBCForm
 from awkt.weak_forms.diffusion import ConvectionDiffusionForm, DiffusionForm
-from awkt.weak_forms.elasticity import LinearElasticityForm, ThermoElasticityForm
+from awkt.weak_forms.elasticity import (
+    LinearElasticityForm,
+    NeoHookeanForm,
+    ThermoElasticityForm,
+    compute_stress_strain,
+)
+from awkt.weak_forms.em import (
+    ElectrostaticsForm,
+    JouleHeatingForm,
+    Magnetostatics2DForm,
+    Magnetostatics3DForm,
+    MicrowaveFrequencyForm,
+    MicrowavePortBCForm,
+    Waveguide2DForm,
+    compute_magnetic_field_2d,
+    compute_microwave_heating,
+)
 from awkt.weak_forms.euler import IncompressibleEulerForm
 from awkt.weak_forms.navier_stokes import IncompressibleNavierStokesForm
+from awkt.weak_forms.non_newtonian import NonNewtonianNavierStokesForm
+from awkt.weak_forms.radiation import (
+    MarshakRadiationBCForm,
+    P1RadiationForm,
+    ThermalRadiationBCForm,
+)
 from awkt.weak_forms.rotating import MRFEulerForm, MRFNavierStokesForm
+from awkt.weak_forms.structural import (
+    MindlinShellForm,
+    PipeStructuralForm,
+    TimoshenkoBeamForm,
+    compute_shell_stress,
+)
 from awkt.weak_forms.tensor_transport import (
     TensorBoundaryFluxForm,
     TensorTransportVolumeForm,
@@ -32,21 +60,40 @@ from awkt.weak_forms.thermal_flow import EnthalpyTransportForm, LowMachBoilingFl
 __all__ = [
     "ConvectionDiffusionForm",
     "DiffusionForm",
+    "ElectrostaticsForm",
     "ElementEvalContext",
     "EnthalpyTransportForm",
     "FacetEvalContext",
     "IncompressibleEulerForm",
     "IncompressibleNavierStokesForm",
+    "JouleHeatingForm",
     "LinearElasticityForm",
     "LowMachBoilingFlowForm",
     "MRFEulerForm",
     "MRFNavierStokesForm",
+    "Magnetostatics2DForm",
+    "Magnetostatics3DForm",
+    "MarshakRadiationBCForm",
+    "MicrowaveFrequencyForm",
+    "MicrowavePortBCForm",
+    "MindlinShellForm",
+    "NeoHookeanForm",
     "NeumannFluxForm",
+    "NonNewtonianNavierStokesForm",
+    "P1RadiationForm",
+    "PipeStructuralForm",
     "RobinBCForm",
     "TensorBoundaryFluxForm",
     "TensorTransportVolumeForm",
     "TensorUpwindInterfaceForm",
+    "ThermalRadiationBCForm",
     "ThermoElasticityForm",
+    "TimoshenkoBeamForm",
+    "Waveguide2DForm",
     "WeakForm",
+    "compute_magnetic_field_2d",
+    "compute_microwave_heating",
+    "compute_shell_stress",
+    "compute_stress_strain",
     "create_tensor_transport_forms",
 ]

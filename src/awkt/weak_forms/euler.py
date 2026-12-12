@@ -119,6 +119,13 @@ class IncompressibleEulerForm(WeakForm):
         """Return dynamic viscosity ``mu`` of shape ``(E, Q)``, or ``None`` for inviscid Euler."""
         return None
 
+    def _eval_mu_and_tangent(
+        self, ctx: ElementEvalContext, grad_v: NDArray[np.float64]
+    ) -> Tuple[Optional[NDArray[np.float64]], Optional[NDArray[np.float64]], Optional[NDArray[np.float64]]]:
+        """Internal hook returning ``(mu, dmu_dgdot_over_gdot, eps)`` for generalized Newtonian fluids."""
+        _ = grad_v
+        return self._eval_mu(ctx), None, None
+
     def _eval_frame_kinematics(
         self, ctx: ElementEvalContext
     ) -> Optional[Tuple[NDArray[np.float64], Optional[NDArray[np.float64]]]]:
@@ -172,6 +179,7 @@ class IncompressibleEulerForm(WeakForm):
         tau_supg = self.supg_scale * tau_base
         tau_pspg = self.pspg_scale * tau_base
         tau_lsic = self.lsic_scale * h_e * v_reg
+        self._last_denom_sq = denom_sq
 
         # d(denom_sq^{-1/2})/dv_j = -a_inv * tau_base^3 * v_j = -tau_base * (a_inv * v_j / denom_sq)
         factor = -(a_inv[..., None] * v) / denom_sq[..., None]  # (E, Q, d)
@@ -211,7 +219,7 @@ class IncompressibleEulerForm(WeakForm):
             W_omega = None
 
         rho, bf = self._eval_rho_and_force(ctx)
-        mu = self._eval_mu(ctx)
+        mu, dmu_over_gdot, eps_visc = self._eval_mu_and_tangent(ctx, grad_v)
         conv = np.einsum("eqj,eqij->eqi", v_conv, grad_v)  # (E, Q, d)
         div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
         r_m = rho[..., None] * conv + grad_p - bf
@@ -260,6 +268,9 @@ class IncompressibleEulerForm(WeakForm):
                 for i in range(d):
                     K_vv[:, :, i, :, i] += k_visc_diag
                 K_vv += np.einsum("eq,eqak,eqbi,eq->eaibk", mu, ctx.grad_N, ctx.grad_N, ctx.jxw)
+                if dmu_over_gdot is not None and eps_visc is not None:
+                    e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
+                    K_vv += np.einsum("eq,eqai,eqbk,eq->eaibk", 4.0 * dmu_over_gdot, e_gN, e_gN, ctx.jxw)
             K_vp -= np.einsum("eqai,qb,eq->eaib", ctx.grad_N, ctx.N, ctx.jxw)
             K_pv += np.einsum("qa,eqbj,eq->eabj", ctx.N, ctx.grad_N, ctx.jxw)
             if self.pressure_penalty != 0.0:
@@ -296,6 +307,13 @@ class IncompressibleEulerForm(WeakForm):
                         K_vv += np.einsum(
                             "eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, W_omega, ctx.N, ctx.jxw
                         )
+                    if dmu_over_gdot is not None and eps_visc is not None and mu is not None:
+                        vol_s = np.sum(ctx.jxw, axis=1)
+                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None]
+                        c_visc = 32.0 * mu / ((rho * h_s * h_s) ** 2)
+                        dtau_supg_dg = -0.5 * tau_supg * c_visc / self._last_denom_sq * (2.0 * dmu_over_gdot)
+                        e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
+                        K_vv += np.einsum("eq,eqa,eqi,eqbk,eq->eaibk", dtau_supg_dg, v_dot_gN, r_m, e_gN, ctx.jxw)
                     K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, ctx.grad_N, ctx.jxw)
 
             if self.pspg_scale != 0.0:
@@ -312,6 +330,13 @@ class IncompressibleEulerForm(WeakForm):
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
                     if W_omega is not None:
                         K_pv += np.einsum("eq,eqai,eqij,qb,eq->eabj", tau_pspg, ctx.grad_N, W_omega, ctx.N, ctx.jxw)
+                    if dmu_over_gdot is not None and eps_visc is not None and mu is not None:
+                        vol_s = np.sum(ctx.jxw, axis=1)
+                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None]
+                        c_visc = 32.0 * mu / ((rho * h_s * h_s) ** 2)
+                        dtau_pspg_dg = -0.5 * tau_pspg * c_visc / self._last_denom_sq * (2.0 * dmu_over_gdot)
+                        e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
+                        K_pv += np.einsum("eq,eq,eqa,eqbk,eq->eabk", dtau_pspg_dg, inv_rho, gN_dot_rm, e_gN, ctx.jxw)
                     if inv_dt > 0.0:
                         K_pv += inv_dt * np.einsum(
                             "eq,eqaj,qb,eq->eabj", tau_pspg, ctx.grad_N, ctx.N, ctx.jxw

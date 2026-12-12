@@ -24,6 +24,14 @@ from awkt.dof.fields import DirichletBC, Field, flat_to_tensor, tensor_to_flat
 from awkt.mesh.geometry import Geometry
 
 
+_CELL_EDGES: Dict[str, Tuple[Tuple[int, int], ...]] = {
+    "line2": ((0, 1),),
+    "tri3": ((0, 1), (1, 2), (2, 0)),
+    "quad4": ((0, 1), (1, 2), (2, 3), (3, 0)),
+    "tet4": ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)),
+}
+
+
 class DOFManager:
     """Maps nodal and element-wise field components across domains to global DOF indices.
 
@@ -48,22 +56,28 @@ class DOFManager:
 
         topo_dim = geometry.topological_dim
         self._vol_blocks = geometry.get_blocks_by_dim(topo_dim)
+        self.edge_dofs: Dict[str, Dict[int, NDArray[np.int64]]] = {}
+        self.edge_signs: Dict[str, Dict[int, NDArray[np.float64]]] = {}
+        self.edge_nodes: Dict[str, NDArray[np.int64]] = {}
+        self.edge_lookup: Dict[str, Dict[Tuple[int, int], int]] = {}
         cursor = 0
 
         for fld in fields:
             if fld.name in self.fields:
                 raise ValueError(f"Duplicate field name '{fld.name}'.")
             self.fields[fld.name] = fld
+            target_dim = topo_dim if fld.manifold_dim is None else int(fld.manifold_dim)
+            target_blocks = geometry.get_blocks_by_dim(target_dim)
 
             if fld.location == "nodal":
                 if fld.domains is None:
                     chunks = [
                         blk.connectivity.ravel()
-                        for _idx, blk in self._vol_blocks
+                        for _idx, blk in target_blocks
                     ]
                     active_nodes = np.unique(np.concatenate(chunks)) if chunks else np.empty(0, dtype=np.int64)
                 else:
-                    active_nodes = geometry.get_nodes_by_tags(fld.domains, ref_dim=topo_dim)
+                    active_nodes = geometry.get_nodes_by_tags(fld.domains, ref_dim=target_dim)
 
                 dof_table = np.full((geometry.n_nodes, fld.n_components), -1, dtype=np.int64)
                 n_active = active_nodes.size
@@ -77,18 +91,75 @@ class DOFManager:
                 self.node_dofs[fld.name] = dof_table
                 self.field_slices[fld.name] = slice(cursor, cursor + n_field_dofs)
                 cursor += n_field_dofs
+            elif fld.location == "edge":
+                if fld.domains is None:
+                    matches = [
+                        (blk_idx, np.arange(blk.n_elements, dtype=np.int64))
+                        for blk_idx, blk in target_blocks
+                    ]
+                else:
+                    matches = geometry.get_element_indices(fld.domains, ref_dim=target_dim)
+
+                edge_map: Dict[Tuple[int, int], int] = {}
+                edge_pairs: List[Tuple[int, int]] = []
+                blk_edge_dofs: Dict[int, NDArray[np.int64]] = {}
+                blk_edge_signs: Dict[int, NDArray[np.float64]] = {}
+                field_start = cursor
+
+                for blk_idx, elem_ids in matches:
+                    blk = geometry.blocks[blk_idx]
+                    if blk.cell_type not in _CELL_EDGES:
+                        raise ValueError(
+                            f"Edge field '{fld.name}' supports cell types {tuple(_CELL_EDGES.keys())}, "
+                            f"got '{blk.cell_type}'."
+                        )
+                    local_edges = _CELL_EDGES[blk.cell_type]
+                    n_le = len(local_edges)
+                    e_dofs = np.full((blk.n_elements, n_le * fld.n_components), -1, dtype=np.int64)
+                    e_signs = np.ones((blk.n_elements, n_le), dtype=np.float64)
+                    conn = blk.connectivity
+                    for eid in elem_ids:
+                        row_nodes = conn[eid]
+                        for le_idx, (la, lb) in enumerate(local_edges):
+                            va, vb = int(row_nodes[la]), int(row_nodes[lb])
+                            if va < vb:
+                                key = (va, vb)
+                                sign = 1.0
+                            else:
+                                key = (vb, va)
+                                sign = -1.0
+                            e_signs[eid, le_idx] = sign
+                            gid = edge_map.get(key)
+                            if gid is None:
+                                gid = len(edge_pairs)
+                                edge_map[key] = gid
+                                edge_pairs.append(key)
+                            for c in range(fld.n_components):
+                                e_dofs[eid, le_idx * fld.n_components + c] = cursor + gid * fld.n_components + c
+                    blk_edge_dofs[blk_idx] = e_dofs
+                    blk_edge_signs[blk_idx] = e_signs
+
+                n_edges = len(edge_pairs)
+                cursor += n_edges * fld.n_components
+                self.edge_dofs[fld.name] = blk_edge_dofs
+                self.edge_signs[fld.name] = blk_edge_signs
+                self.edge_nodes[fld.name] = (
+                    np.array(edge_pairs, dtype=np.int64) if edge_pairs else np.empty((0, 2), dtype=np.int64)
+                )
+                self.edge_lookup[fld.name] = edge_map
+                self.field_slices[fld.name] = slice(field_start, cursor)
             else:
                 if fld.domains is None:
                     matches = [
                         (blk_idx, np.arange(blk.n_elements, dtype=np.int64))
-                        for blk_idx, blk in self._vol_blocks
+                        for blk_idx, blk in target_blocks
                     ]
                 else:
-                    matches = geometry.get_element_indices(fld.domains, ref_dim=topo_dim)
+                    matches = geometry.get_element_indices(fld.domains, ref_dim=target_dim)
 
                 block_tables: Dict[int, NDArray[np.int64]] = {
                     blk_idx: np.full((blk.n_elements, fld.n_components), -1, dtype=np.int64)
-                    for blk_idx, blk in self._vol_blocks
+                    for blk_idx, blk in target_blocks
                 }
                 field_start = cursor
                 for blk_idx, elem_ids in matches:
@@ -124,6 +195,21 @@ class DOFManager:
                 )
             return edofs.reshape(connectivity.shape[0], -1)
 
+        if fld.location == "edge":
+            if blk_idx is not None and blk_idx in self.edge_dofs[field_name]:
+                blk_table = self.edge_dofs[field_name][blk_idx]
+                edofs = blk_table if elem_ids is None else blk_table[elem_ids]
+                if not np.any(edofs < 0):
+                    return np.ascontiguousarray(edofs, dtype=np.int64)
+            # Boundary / arbitrary sub-manifold block fallback via canonical edge lookup
+            if blk_idx is None:
+                raise ValueError(
+                    f"Edge field '{field_name}' requires blk_idx when resolving element_dofs."
+                )
+            cell_type = self.geometry.blocks[blk_idx].cell_type
+            edofs_b, _ = self.resolve_edge_dofs_and_signs(field_name, connectivity, cell_type)
+            return edofs_b
+
         if blk_idx is None:
             raise ValueError(
                 f"Element-wise field '{field_name}' requires blk_idx when resolving element_dofs."
@@ -151,6 +237,53 @@ class DOFManager:
         return np.hstack(
             [self.element_dofs(fname, connectivity, blk_idx=blk_idx, elem_ids=elem_ids) for fname in field_names]
         )
+
+    def resolve_edge_dofs_and_signs(
+        self,
+        field_name: str,
+        connectivity: NDArray[np.int64],
+        cell_type: str,
+        blk_idx: Optional[int] = None,
+        elem_ids: Optional[NDArray[np.int64]] = None,
+    ) -> Tuple[NDArray[np.int64], NDArray[np.float64]]:
+        """Resolve global edge DOFs ``(E, n_local_edges * C)`` and orientation signs ``(E, n_local_edges)``."""
+        fld = self.fields[field_name]
+        if fld.location != "edge":
+            raise ValueError(f"Field '{field_name}' is not an edge field.")
+        if blk_idx is not None and blk_idx in self.edge_dofs[field_name]:
+            ed = self.edge_dofs[field_name][blk_idx]
+            sg = self.edge_signs[field_name][blk_idx]
+            ed = ed if elem_ids is None else ed[elem_ids]
+            sg = sg if elem_ids is None else sg[elem_ids]
+            if not np.any(ed < 0):
+                return np.ascontiguousarray(ed, dtype=np.int64), np.ascontiguousarray(sg, dtype=np.float64)
+
+        if cell_type not in _CELL_EDGES:
+            raise ValueError(f"Unsupported cell_type '{cell_type}' for edge lookup.")
+        local_edges = _CELL_EDGES[cell_type]
+        n_elem = connectivity.shape[0]
+        n_le = len(local_edges)
+        edofs = np.empty((n_elem, n_le * fld.n_components), dtype=np.int64)
+        signs = np.empty((n_elem, n_le), dtype=np.float64)
+        edge_map = self.edge_lookup[field_name]
+        field_start = self.field_slices[field_name].start
+        for e in range(n_elem):
+            row = connectivity[e]
+            for le_idx, (la, lb) in enumerate(local_edges):
+                va, vb = int(row[la]), int(row[lb])
+                if va < vb:
+                    key, sign = (va, vb), 1.0
+                else:
+                    key, sign = (vb, va), -1.0
+                gid = edge_map.get(key)
+                if gid is None:
+                    raise ValueError(
+                        f"Boundary/element edge {key} is not in edge field '{field_name}'."
+                    )
+                signs[e, le_idx] = sign
+                for c in range(fld.n_components):
+                    edofs[e, le_idx * fld.n_components + c] = field_start + gid * fld.n_components + c
+        return edofs, signs
 
     def extract_block_field(
         self,
@@ -262,7 +395,7 @@ class DOFManager:
             if bc.field_name not in self.fields:
                 raise KeyError(f"DirichletBC references unknown field '{bc.field_name}'.")
             fld = self.fields[bc.field_name]
-            if fld.location != "nodal":
+            if fld.location == "element":
                 raise ValueError(
                     f"DirichletBC cannot constrain element-wise field '{fld.name}' "
                     f"(location='{fld.location}'); use a boundary facet weak form instead."
@@ -274,8 +407,64 @@ class DOFManager:
                         f"Component {c} out of range for field '{fld.name}' (n_components={fld.n_components})."
                     )
 
-            nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=bdim)
-            if nodes.size == 0:
+            if fld.location == "edge":
+                matches_b = self.geometry.get_element_indices(bc.boundaries, ref_dim=bdim)
+                if not matches_b:
+                    matches_b = self.geometry.get_element_indices(bc.boundaries, ref_dim=None)
+                b_edge_ids: set[int] = set()
+                edge_lookup = self.edge_lookup[bc.field_name]
+                for blk_idx_b, eids_b in matches_b:
+                    blk_b = self.geometry.blocks[blk_idx_b]
+                    local_edges = _CELL_EDGES.get(blk_b.cell_type)
+                    if local_edges is None:
+                        continue
+                    for eid in eids_b:
+                        rn = blk_b.connectivity[eid]
+                        for la, lb in local_edges:
+                            va, vb = int(rn[la]), int(rn[lb])
+                            key = (va, vb) if va < vb else (vb, va)
+                            gid = edge_lookup.get(key)
+                            if gid is not None:
+                                b_edge_ids.add(gid)
+                if not b_edge_ids:
+                    continue
+                gids = np.array(sorted(b_edge_ids), dtype=np.int64)
+                enodes = self.edge_nodes[bc.field_name][gids]
+                p0 = self.geometry.coords[enodes[:, 0]]
+                p1 = self.geometry.coords[enodes[:, 1]]
+                edge_vecs = p1 - p0
+                mids = 0.5 * (p0 + p1)
+                field_start = self.field_slices[bc.field_name].start
+                if callable(bc.value):
+                    raw_e = np.asarray(bc.value(mids, time), dtype=np.float64)
+                    if raw_e.ndim == 2 and raw_e.shape[1] == self.geometry.spatial_dim:
+                        circ = np.sum(raw_e * edge_vecs, axis=1)
+                        vals_e = np.broadcast_to(circ[:, None], (gids.size, len(comps)))
+                    elif raw_e.ndim == 1 and raw_e.shape[0] == gids.size:
+                        vals_e = np.broadcast_to(raw_e[:, None], (gids.size, len(comps)))
+                    else:
+                        vals_e = np.broadcast_to(raw_e, (gids.size, len(comps)))
+                else:
+                    raw_arr = np.asarray(bc.value, dtype=np.float64)
+                    if raw_arr.ndim == 1 and raw_arr.shape[0] == self.geometry.spatial_dim:
+                        circ = edge_vecs @ raw_arr
+                        vals_e = np.broadcast_to(circ[:, None], (gids.size, len(comps)))
+                    else:
+                        vals_e = np.broadcast_to(raw_arr, (gids.size, len(comps)))
+                for row_i, gid in enumerate(gids):
+                    for col_j, comp_idx in enumerate(comps):
+                        dof_to_val[int(field_start + gid * fld.n_components + comp_idx)] = float(
+                            vals_e[row_i, col_j]
+                        )
+                continue
+
+            use_bdim = all(
+                (not isinstance(b, str))
+                or (b in self.geometry.physical_names and self.geometry.physical_names[b][1] == bdim)
+                for b in bc.boundaries
+            )
+            nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=bdim if use_bdim else None)
+            if nodes.size == 0 and use_bdim:
                 # Also check if boundary elements exist at lower dim (e.g. 0D or mixed)
                 nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=None)
             if nodes.size == 0:

@@ -1,10 +1,10 @@
 # Heated 2D Pipe: Single-Phase Convection–Diffusion to CoolProp Boiling
 
-This progression showcases AWKT thermal and thermo-fluid transport on **the exact same 2D straight rectangular pipe** (`[0, 2.0] x [0, 0.1]` m, structured `quad4` mesh built by `build_heated_pipe_mesh` in [`pipe_convection_diffusion.py`](../examples/pipe_convection_diffusion.py)) subjected to a sinusoidal wall heat flux `q''(x) = q_0 sin²(π x / L)` along `bottom` and `top`:
+This progression showcases AWKT thermal and thermo-fluid transport on **the exact same 2D straight rectangular pipe** (`[0, 2.0] x [0, 0.1]` m, structured `quad4` mesh built by `build_heated_pipe_mesh` in [`pipe_convection_diffusion.py`](../../examples/pipe_convection_diffusion.py)) subjected to a sinusoidal wall heat flux `q''(x) = q_0 sin²(π x / L)` along `bottom` and `top`:
 
-1. [`pipe_convection_diffusion.py`](../examples/pipe_convection_diffusion.py) — **Single-Phase Convection–Diffusion with Constant Properties** (`ConvectionDiffusionForm`, thermal solve only on a known velocity field).
-2. [`pipe_boiling_enthalpy.py`](../examples/pipe_boiling_enthalpy.py) — **Boiling Enthalpy Transport with Prescribed Mass Flux** (`EnthalpyTransportForm`, thermal solve only on a known uniform mass flux, with variable `CoolProp` phase-change properties).
-3. [`pipe_boiling_coupled.py`](../examples/pipe_boiling_coupled.py) — **Coupled Low-Mach Navier–Stokes Boiling Flow** (`LowMachBoilingFlowForm`, coupled fluid/thermal `(v, p, h)` solve with variable `CoolProp` properties).
+1. [`pipe_convection_diffusion.py`](../../examples/pipe_convection_diffusion.py) — **Single-Phase Convection–Diffusion with Constant Properties** (`ConvectionDiffusionForm`, thermal solve only on a known velocity field).
+2. [`pipe_boiling_enthalpy.py`](../../examples/pipe_boiling_enthalpy.py) — **Boiling Enthalpy Transport with Prescribed Mass Flux** (`EnthalpyTransportForm`, thermal solve only on a known uniform mass flux, with variable `CoolProp` phase-change properties).
+3. [`pipe_boiling_coupled.py`](../../examples/pipe_boiling_coupled.py) — **Coupled Low-Mach Navier–Stokes Boiling Flow** (`LowMachBoilingFlowForm`, coupled fluid/thermal `(v, p, h)` solve with variable `CoolProp` properties).
 
 | Model | Solved Unknowns | Governing Physics (`WeakForm`) | Flow / Velocity Specification | Material Properties |
 | --- | --- | --- | --- | --- |
