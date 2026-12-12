@@ -23,14 +23,14 @@ AWKT covers linear/nonlinear conduction, stabilized advection–diffusion, const
 ## 1. Conduction & Convection–Diffusion (`diffusion.py`, `boundary.py`)
 
 - **`DiffusionForm`**: `-∇·(k(T) ∇T) = Q` supporting scalar, field-dependent (`k(T)`), or anisotropic 2nd-order tensor conductivity `k`, plus inertial thermal capacity mass matrix `ρ c_p ∂T/∂t` via `compute_element_mass`.
-- **`ConvectionDiffusionForm`**: `ρ ∂T/∂t + c T + v · ∇T - ∇·(k ∇T) = Q` with **SUPG stabilization** (`supg=True`, [*Brooks & Hughes 1982*](./references.md#brooks-and-hughes-1982)) for advection-dominated flows (`Pe > 1`).
+- **`ConvectionDiffusionForm`**: `ρ ∂T/∂t + c T + v · ∇T - ∇·(k ∇T) = Q` with **SUPG stabilization** (`supg=True`, [*Brooks & Hughes, 1982*](./references.md#brooks-and-hughes-1982)) for advection-dominated flows (`Pe > 1`).
 - **Thermal Boundary Forms**: `DirichletBC` (fixed `T`), `NeumannFluxForm` (prescribed inward flux `q_n`), and `RobinBCForm` (convective heat loss `-k ∇T · n = h_conv (T - T_∞)`).
 
 ---
 
 ## 2. Real Fluids & Two-Phase Boiling with `CoolProp` (`coolprop.py`, `thermal_flow.py`)
 
-AWKT's thermodynamic backend builds on **CoolProp** ([*Bell, Wronski, Quoilin & Lemort 2014*](./references.md#bell-wronski-quoilin-and-lemort-2014)), querying Helmholtz-energy equations of state (`CoolProp.PropsSI`, e.g., `HEOS::Water`) through `MaterialDB`:
+AWKT's thermodynamic backend builds on **CoolProp** ([*Bell, Wronski, Quoilin, & Lemort, 2014*](./references.md#bell-wronski-quoilin-and-lemort-2014)), querying Helmholtz-energy equations of state (`CoolProp.PropsSI`, e.g., `HEOS::Water`) through `MaterialDB`:
 
 - **`MaterialDB.add_coolprop_material(name, fluid, ...)`**: Registers single-phase state-dependent properties (`rho`, `mu`, `k`, `cp`, `h`, `Pr`, etc.) in `(T, P)` space.
 - **`MaterialDB.add_coolprop_boiling_material(name, fluid, pres_field=..., enthalpic_field="h", enthalpy_smoothing=..., mode="optimized")`**: Evaluates `(H, P)` space across subcooled liquid (`h < h_f`), two-phase liquid–vapor mixture (`h_f <= h <= h_g`, thermodynamic quality `x = (h - h_f) / (h_g - h_f)`), and superheated vapor (`h > h_g`).
@@ -39,7 +39,7 @@ AWKT's thermodynamic backend builds on **CoolProp** ([*Bell, Wronski, Quoilin & 
   `∇·(G h) - ∇·(α_h(h, p) ∇h) = Q`,    `α_h = k / c_p`
   - **Advective enthalpy flux** `G · ∇h` (or `∇·(G h)`): transports sensible + latent energy downstream.
   - **Effective enthalpy diffusion** `-∇·(α_h ∇h)`: recovers Fourier conduction `-∇·(k ∇T)` via `dh = c_p dT` away from saturation, stabilized by **SUPG** (`supg=True`).
-- **`LowMachBoilingFlowForm(vel_field="v", pres_field="p", enth_field="h", ...)`**: Fully coupled steady low-Mach boiling flow + enthalpy balance ([*Majda & Sethian 1985*](./references.md#majda-and-sethian-1985) zero-Mach variable-density formulation; acoustic pressure waves filtered out):
+- **`LowMachBoilingFlowForm(vel_field="v", pres_field="p", enth_field="h", ...)`**: Fully coupled steady low-Mach boiling flow + enthalpy balance ([*Majda & Sethian, 1985*](./references.md#majda-and-sethian-1985) zero-Mach variable-density formulation; acoustic pressure waves filtered out):
   - **Momentum**: `ρ(h, p) (v · ∇) v + ∇p - ∇·(2 μ(h, p) ε(v)) = f`
   - **Variable-density continuity**: `∇·(ρ(h, p) v) = ρ (∇·v) + (dρ/dh) (v · ∇h) = 0` — expansion source `(dρ/dh)(v · ∇h)` accelerates vapor directly as boiling density drops (`~1600×` for atmospheric water).
   - **Enthalpy transport**: `ρ(h, p) (v · ∇h) - ∇·(α_h(h, p) ∇h) = Q`
@@ -58,7 +58,7 @@ AWKT's thermodynamic backend builds on **CoolProp** ([*Bell, Wronski, Quoilin & 
 
 ## 3. Thermal Radiation (`radiation.py`)
 
-AWKT implements surface-to-ambient radiation and participating-media diffusive radiation ([*Modest 2013*](./references.md#modest-2013); [*Howell, Mengüç, Daun & Siegel 2021*](./references.md#howell-menguc-daun-and-siegel-2021)):
+AWKT implements surface-to-ambient radiation and participating-media diffusive radiation ([*Modest, 2013*](./references.md#modest-2013); [*Howell, Mengüç, Daun, & Siegel, 2021*](./references.md#howell-mengüç-daun-and-siegel-2021)):
 
 ### Surface Radiation (`ThermalRadiationBCForm`)
 
@@ -71,13 +71,13 @@ Applies the grey diffuse Stefan–Boltzmann emission/absorption law (`σ_SB = 5.
 
 ### Participating Media P1 Approximation (`P1RadiationForm`, `MarshakRadiationBCForm`)
 
-For emitting–absorbing–scattering media (hot gas, combustion chambers, glass/ceramics) where optical thickness `τ = (κ + σ_s) L` is moderate to large (`τ >= ~1`), the **P1 spherical-harmonics approximation** ([*Jeans 1917*](./references.md#jeans-1917); [*Modest 2013*](./references.md#modest-2013)) closes the radiative transfer equation using incident radiation `G(x) = ∫_{4π} I(x, s) dΩ` [W/m²]:
+For emitting–absorbing–scattering media (hot gas, combustion chambers, glass/ceramics) where optical thickness `τ = (κ + σ_s) L` is moderate to large (`τ >= ~1`), the **P1 spherical-harmonics approximation** ([*Jeans, 1917*](./references.md#jeans-1917); [*Modest, 2013*](./references.md#modest-2013)) closes the radiative transfer equation using incident radiation `G(x) = ∫_{4π} I(x, s) dΩ` [W/m²]:
 
 `-∇·(D_rad ∇G) + κ (G - 4 n² σ_SB T⁴) = 0`,     `D_rad = 1 / [ 3 (κ + σ_s) ]`
 
 - **Radiative diffusion `-∇·(D_rad ∇G)`**: models photon diffusion across mean free path `1 / (κ + σ_s)` (`κ` = absorption coefficient, `σ_s` = scattering coefficient [1/m], `n` = refractive index).
 - **Emission/absorption balance `κ (G - 4 n² σ_SB T⁴)`**: `G` equation balances absorbed vs. emitted radiant energy, while adding the exact opposite radiative heat flux source `+κ (4 n² σ_SB T⁴ - G)` into `temp_field` (composes additively with `DiffusionForm` or `ConvectionDiffusionForm`).
-- **`MarshakRadiationBCForm`**: Boundary closure ([*Marshak 1947*](./references.md#marshak-1947)) relating radiative flux to wall temperature `T_w` and emissivity `ε`:
+- **`MarshakRadiationBCForm`**: Boundary closure ([*Marshak, 1947*](./references.md#marshak-1947)) relating radiative flux to wall temperature `T_w` and emissivity `ε`:
   `-D_rad ∇G · n = [ ε / (2 (2 - ε)) ] (G - 4 n² σ_SB T⁴)`
 - **Current scope**: Surface-to-ambient and P1 participating media are supported; vacuum surface-to-surface view-factor radiosity is out of scope for element-local sparse assembly.
 

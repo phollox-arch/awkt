@@ -1,6 +1,6 @@
 # 02 — Fluid Dynamics Capabilities
 
-Fluid solvers in AWKT share a single stabilized finite-element foundation—equal-order continuous `H¹` `(v, p)` elements with **SUPG, PSPG, and LSIC** stabilization ([*Brooks & Hughes 1982*](./references.md#brooks-and-hughes-1982); [*Tezduyar et al. 1992*](./references.md#tezduyar-mittal-ray-and-shih-1992))—covering inviscid Euler, incompressible laminar Navier–Stokes (validated against benchmarks such as [*Kovasznay 1948*](./references.md#kovasznay-1948)), rotating-frame MRF, generalized Newtonian rheology, DG0 2nd-order tensor transport, linearized hydrodynamic stability analysis (LSA), and **LES / RANS turbulence modeling**.
+Fluid solvers in AWKT share a single stabilized finite-element foundation—equal-order continuous `H¹` `(v, p)` elements with **SUPG, PSPG, and LSIC** stabilization ([*Brooks & Hughes, 1982*](./references.md#brooks-and-hughes-1982); [*Tezduyar et al., 1992*](./references.md#tezduyar-mittal-ray-and-shih-1992))—covering inviscid Euler, incompressible laminar Navier–Stokes (validated against benchmarks such as [*Kovasznay, 1948*](./references.md#kovasznay-1948)), rotating-frame MRF, generalized Newtonian rheology, DG0 2nd-order tensor transport, linearized hydrodynamic stability analysis (LSA), and **LES / RANS turbulence modeling**.
 
 ---
 
@@ -28,13 +28,13 @@ Every AWKT fluid script separates **what fluid you have** from **what flow physi
 
 - **`IncompressibleEulerForm(vel_field="v", pres_field="p", domains=(), stabilization=True, supg_scale=1.0, pspg_scale=1.0, lsic_scale=0.5)`**: Solves steady/transient inviscid flow (`ρ ∂v/∂t + ρ (v · ∇) v + ∇p = f`, `∇·v = 0`) with optional `"body_force"` / `"f"` from `MaterialDB`.
 - **`IncompressibleNavierStokesForm`**: Adds symmetric Newtonian viscous stress `∇·(2 μ ε(v))` (`ε(v) = 0.5 (∇v + ∇vᵀ)`), analytical Newton tangents, and consistent velocity inertial mass (`compute_element_mass`) for `TransientSolver`.
-- **Stabilization terms**: SUPG counteracts streamline advection oscillation, PSPG permits equal-order `Q1/Q1` or `P1/P1` `(v, p)` pairs without violating LBB inf–sup stability, and LSIC (`lsic_scale * ρ |v| h_e (∇·v)`) damps divergence errors in convection-dominated cells.
+- **Stabilization terms**: **SUPG** ([*Brooks & Hughes, 1982*](./references.md#brooks-and-hughes-1982)) counteracts streamline advection oscillation. **PSPG** ([*Tezduyar et al., 1992*](./references.md#tezduyar-mittal-ray-and-shih-1992)) circumvents the classical **Ladyzhenskaya–Babuška–Brezzi (LBB) inf–sup compatibility condition** ([*Ladyzhenskaya, 1969*](./references.md#ladyzhenskaya-1969); [*Babuška, 1971*](./references.md#babuška-1971); [*Brezzi, 1974*](./references.md#brezzi-1974); [*Brezzi & Fortin, 1991*](./references.md#brezzi-and-fortin-1991)): standard equal-order continuous `Q1/Q1` and `P1/P1` `(v, p)` pairs fail the discrete LBB condition and exhibit spurious checkerboard pressure modes unless mixed inf–sup–stable pairs or residual-consistent pressure stabilization are introduced. **LSIC** (`lsic_scale * ρ |v| h_e (∇·v)`) damps local divergence errors in convection-dominated cells.
 
 ---
 
 ## 2. Rotating Machinery — Steady MRF (`rotating.py`)
 
-Implements the **Multiple Reference Frame (MRF)** frozen-rotor formulation ([*Luo, Issa & Gosman 1994*](./references.md#luo-issa-and-gosman-1994)) via an internal hook `_eval_frame_kinematics` inside `IncompressibleEulerForm` so rotating and stationary domains assemble seamlessly into one shared absolute-velocity `(v, p)` field:
+Implements the **Multiple Reference Frame (MRF)** frozen-rotor formulation ([*Luo, Issa, & Gosman, 1994*](./references.md#luo-issa-and-gosman-1994)) via an internal hook `_eval_frame_kinematics` inside `IncompressibleEulerForm` so rotating and stationary domains assemble seamlessly into one shared absolute-velocity `(v, p)` field:
 
 `ρ ((v - u_frame) · ∇) v + ρ (Ω × v) + ∇p - ∇·(2 μ ε(v)) = f`,    `∇·v = 0`
 
@@ -52,15 +52,15 @@ where `u_frame = Ω × (x - center)`:
 `τ = 2 μ(γ̇) ε(v)`,    analytical tangent sensitivity `dτ / d(∇v) = 2 μ ε_test + 2 (dμ/dγ̇ / γ̇) (ε : ε_test) ε`
 
 - **`model="power_law"`** (*Ostwald–de Waele*): `μ = clip(K γ̇^(n - 1), μ_min, μ_max)` (`K = consistency`, `n = power_index`; shear-thinning `n < 1`, shear-thickening `n > 1`).
-- **`model="carreau"`** ([*Carreau 1972*](./references.md#carreau-1972); [*Yasuda, Armstrong & Cohen 1981*](./references.md#yasuda-armstrong-and-cohen-1981); [*Bird, Armstrong & Hassager 1987*](./references.md#bird-armstrong-and-hassager-1987)): `μ = μ_∞ + (μ_0 - μ_∞) [1 + (λ γ̇)^a]^((n - 1)/a)`, avoiding zero- and infinite-shear singularities.
-- **`model="bingham"`** ([*Papanastasiou 1987*](./references.md#papanastasiou-1987) regularization): `μ = μ_p + (τ_y / γ̇) (1 - exp(-m γ̇))`, smoothing ideal yield stress `τ_y` for quadratic Newton convergence.
+- **`model="carreau"`** ([*Carreau, 1972*](./references.md#carreau-1972); [*Yasuda, Armstrong, & Cohen, 1981*](./references.md#yasuda-armstrong-and-cohen-1981); [*Bird, Armstrong, & Hassager, 1987*](./references.md#bird-armstrong-and-hassager-1987)): `μ = μ_∞ + (μ_0 - μ_∞) [1 + (λ γ̇)^a]^((n - 1)/a)`, avoiding zero- and infinite-shear singularities.
+- **`model="bingham"`** ([*Papanastasiou, 1987*](./references.md#papanastasiou-1987) regularization): `μ = μ_p + (τ_y / γ̇) (1 - exp(-m γ̇))`, smoothing ideal yield stress `τ_y` for quadratic Newton convergence.
 - **Custom rheology**: Pass `viscosity_model=fn(gdot, ctx)` returning `μ` (tangent computed via central differences if derivative omitted).
 
 ---
 
 ## 4. Element-Wise 2nd-Order Tensor Transport (`tensor_transport.py`)
 
-Models advection–relaxation of symmetric or full 2nd-order continuum tensors (e.g., extra-stress or conformation tensors `T` in differential viscoelastic models such as Oldroyd-B and Giesekus, [*Oldroyd 1950*](./references.md#oldroyd-1950)):
+Models advection–relaxation of symmetric or full 2nd-order continuum tensors (e.g., extra-stress or conformation tensors `T` in differential viscoelastic models such as Oldroyd-B and Giesekus, [*Oldroyd, 1950*](./references.md#oldroyd-1950)):
 
 `c T + (v · ∇) T + objective_rate(T, ∇v) = S`
 
@@ -72,7 +72,7 @@ Models advection–relaxation of symmetric or full 2nd-order continuum tensors (
 
 ## 5. Hydrodynamic Linear Stability Analysis (`EigenSolver.solve_stability`)
 
-Steady Navier–Stokes solvers can remain converged along an **unstable laminar branch** above critical Reynolds or Taylor numbers. Expanding `u(x, t) = u_0(x) + ε φ(x) exp(λ t)` around a steady base state `u_0` in `M du/dt + R(u) = 0` yields the non-symmetric differential-algebraic (DAE) generalized eigenproblem ([*Theofilis 2011*](./references.md#theofilis-2011); [*Lehoucq, Sorensen & Yang 1998*](./references.md#lehoucq-sorensen-and-yang-1998)):
+Steady Navier–Stokes solvers can remain converged along an **unstable laminar branch** above critical Reynolds or Taylor numbers. Expanding `u(x, t) = u_0(x) + ε φ(x) exp(λ t)` around a steady base state `u_0` in `M du/dt + R(u) = 0` yields the non-symmetric differential-algebraic (DAE) generalized eigenproblem ([*Theofilis, 2011*](./references.md#theofilis-2011); [*Lehoucq, Sorensen, & Yang, 1998*](./references.md#lehoucq-sorensen-and-yang-1998)):
 
 `(-J(u_0)) φ = λ M φ`
 
@@ -80,7 +80,7 @@ Steady Navier–Stokes solvers can remain converged along an **unstable laminar 
 - **What `EigenSolver` does internally**: Restricts to free DOFs, filters algebraic constraint rows of `M` (pressure continuity has `M_pp = 0`), shifts around user-supplied complex `sigmas` with `SuperLU`-preconditioned shift-invert Arnoldi (`scipy.sparse.linalg.eigs`) or `PETSc/SLEPc` when configured, deduplicates modes, and sorts by descending real growth rate `Re(λ)`:
   - `Re(λ_0) < 0`: all infinitesimal perturbations decay (linearly stable).
   - `Re(λ_0) = 0, Im(λ_0) ≠ 0`: **Hopf bifurcation** (oscillatory instability such as cylinder Kármán shedding at `f = Im(λ_0) / (2π)`).
-  - `Re(λ_0) = 0, Im(λ_0) = 0`: **stationary cellular / pitchfork bifurcation** (e.g., 3D Taylor–Couette toroidal vortices at `Ta_c`, [*Taylor 1923*](./references.md#taylor-1923), which require 3D `(r, θ, z)` or axisymmetric swirl rather than a flat 2D annulus).
+  - `Re(λ_0) = 0, Im(λ_0) = 0`: **stationary cellular / pitchfork bifurcation** (e.g., 3D Taylor–Couette toroidal vortices at `Ta_c`, [*Taylor, 1923*](./references.md#taylor-1923), which require 3D `(r, θ, z)` or axisymmetric swirl rather than a flat 2D annulus).
 - **Worked LSA Examples**: See [05 — Hydrodynamic Linear Stability Analysis](./examples/05_linear_stability_examples.md).
 
 ---
@@ -93,19 +93,19 @@ AWKT provides three modular turbulence tiers. In every case, **keep molecular `r
 
 `LESNavierStokesForm` subclasses `IncompressibleNavierStokesForm` (`model="smagorinsky"`, `"wale"`, or `"vreman"`) and solves filtered Navier–Stokes momentum with effective viscosity `μ_eff = μ + μ_sgs` using local grid filter width `Δ = V_elem^(1/d)`:
 
-- **`model="smagorinsky"`** ([*Smagorinsky 1963*](./references.md#smagorinsky-1963)):
+- **`model="smagorinsky"`** ([*Smagorinsky, 1963*](./references.md#smagorinsky-1963)):
   `μ_sgs = ρ (C_s Δ)² |S|`,  `|S| = sqrt(2 ε : ε + gdot_reg²)` (default `cs=0.17`), with **exact analytical tangent** `dμ_sgs / d(∇v)` propagated into `NewtonRaphsonSolver` / `TransientSolver`.
-- **`model="wale"`** ([*Nicoud & Ducros 1999*](./references.md#nicoud-and-ducros-1999)):
+- **`model="wale"`** ([*Nicoud & Ducros, 1999*](./references.md#nicoud-and-ducros-1999)):
   Uses the traceless symmetric square of the velocity-gradient tensor `S^d_ij = 0.5 (g²_ij + g²_ji) - (1/d) δ_ij g²_kk` (default `cw=0.325`):
   `μ_sgs = ρ (C_w Δ)² (S^d : S^d)^(3/2) / [ (ε : ε)^(5/2) + (S^d : S^d)^(5/4) ]`
   Automatically recovers physical `O(y³)` near-wall eddy-viscosity decay without ad-hoc van Driest damping.
-- **`model="vreman"`** ([*Vreman 2004*](./references.md#vreman-2004)):
+- **`model="vreman"`** ([*Vreman, 2004*](./references.md#vreman-2004)):
   Computes `μ_sgs = ρ C_v sqrt(B_β / α²)` from `β = Δ² (∇v)ᵀ (∇v)` (`B_β = 0.5 (tr(β)² - tr(β²))`, default `cv=0.07`), vanishing identically in laminar planar shear layers and pure rotation.
 
 ### Tier B: Wall Distance & Reichardt Wall Function (`TurbulentWallLawBCForm`)
 
 - **Nearest-wall distance**: `make_wall_distance_callable(geometry, wall_boundaries, min_dist=...)` builds a fast `scipy.spatial.cKDTree` over all boundary vertices and facet centroids matching `wall_boundaries`, returning `d_w(x)` at arbitrary quadrature or nodal points (`compute_wall_distance` returns nodal values for ParaView export). You may pass this callable as `wall_distance=` on RANS forms OR register `"wall_distance"` / `"d_w"` inside `MaterialDB`.
-- **Law-of-the-wall boundary traction (`TurbulentWallLawBCForm`)**: For coarse boundary-layer meshes that do not resolve down to `y⁺ ~ 1`, omit tangential no-slip `DirichletBC` on wall patches and add `TurbulentWallLawBCForm("v", domains=..., y_wall=..., normal_penalty=...)`. At every boundary quadrature point, it solves Reichardt's smooth `C^∞` composite law of the wall ([*Reichardt 1951*](./references.md#reichardt-1951)) across viscous sublayer, buffer layer, and log-law layer in 6 local Newton iterations for friction velocity `u_τ`:
+- **Law-of-the-wall boundary traction (`TurbulentWallLawBCForm`)**: For coarse boundary-layer meshes that do not resolve down to `y⁺ ~ 1`, omit tangential no-slip `DirichletBC` on wall patches and add `TurbulentWallLawBCForm("v", domains=..., y_wall=..., normal_penalty=...)`. At every boundary quadrature point, it solves Reichardt's smooth `C^∞` composite law of the wall ([*Reichardt, 1951*](./references.md#reichardt-1951)) across viscous sublayer, buffer layer, and log-law layer in 6 local Newton iterations for friction velocity `u_τ`:
   `u⁺(y⁺) = (1 / κ) ln(1 + κ y⁺) + 7.8 [ 1 - exp(-y⁺ / 11) - (y⁺ / 11) exp(-y⁺ / 3) ]`,   `y⁺ = u_τ y_wall / ν`,   `u_tang = u_τ u⁺`
   - **Terms applied**: tangential shear traction `τ_w = ρ u_τ² (v_tang / |v_tang|)` resisting flow, plus optional normal penalty `normal_penalty * (v · n) n` enforcing impermeability `v · n = 0` weakly while allowing tangential slip.
 
@@ -115,7 +115,7 @@ Pair `RANSNavierStokesForm("v", "p", turb_model=...)` additively on the same `As
 
 #### 1. One-Equation Spalart–Allmaras (`SpalartAllmarasForm`, `turb_model="spalart_allmaras"`)
 
-Implements the **SA-negative** formulation ([*Spalart & Allmaras 1992*](./references.md#spalart-and-allmaras-1992); negative extension [*Allmaras, Johnson & Spalart 2012*](./references.md#allmaras-johnson-and-spalart-2012)), solving for kinematic eddy-viscosity working variable `ν_tilde`:
+Implements the **SA-negative** formulation ([*Spalart & Allmaras, 1992*](./references.md#spalart-and-allmaras-1992); negative extension [*Allmaras, Johnson, & Spalart, 2012*](./references.md#allmaras-johnson-and-spalart-2012)), solving for kinematic eddy-viscosity working variable `ν_tilde`:
 
 `∂ν_tilde/∂t + v · ∇ν_tilde - ∇·[ D(χ) ∇ν_tilde ] - (c_b2 / σ) |∇ν_tilde|² = P_ν - D_ν`
 
@@ -125,13 +125,13 @@ Implements the **SA-negative** formulation ([*Spalart & Allmaras 1992*](./refere
   - **Advection & cross-diffusion**: `v · ∇ν_tilde` and `-(c_b2 / σ) |∇ν_tilde|²` (`c_b2 = 0.622`).
   - **Production `P_ν`**: `c_b1 S_tilde ν_tilde`, with `S_tilde = Ω + S_bar` clipped cleanly for negative `S_bar` (`S_bar = ν_tilde f_v2 / (κ² d_w²)`), where `Ω = sqrt(2 W : W)` is vorticity magnitude and `c_b1 = 0.1355`, `κ = 0.41`.
   - **Near-wall destruction `D_ν`**: `c_w1 f_w (ν_tilde / d_w)²` (`c_w1 = c_b1/κ² + (1 + c_b2)/σ`, `c_w2 = 0.3`, `c_w3 = 2.0`).
-- **Negative branch (`χ < 0`, [*Allmaras, Johnson & Spalart 2012*](./references.md#allmaras-johnson-and-spalart-2012))**:
+- **Negative branch (`χ < 0`, [*Allmaras, Johnson, & Spalart, 2012*](./references.md#allmaras-johnson-and-spalart-2012))**:
   Uses `D = (ν + ν_tilde f_n) / σ` with `f_n = (c_n1 + χ³) / (c_n1 - χ³)` (`c_n1 = 16.0`), `P_ν = c_b1 Ω ν_tilde`, and `D_ν = -c_w1 (ν_tilde / d_w)²`, yielding a smooth `C¹` transition across `ν_tilde = 0` (`μ_t = 0` when `ν_tilde <= 0`). This prevents non-physical blow-ups in unconstrained `NewtonRaphsonSolver` updates near sharp corners.
 - **Options**: `supg=True`, `supg_scale=1.0`, `wall_distance=None`, plus `compute_element_mass` for `TransientSolver` or pseudo-time continuation.
 
 #### 2. Two-Equation Shear-Stress Transport `k–ω SST` (`KOmegaSSTForm`, `turb_model="k_omega_sst"`)
 
-Implements the **Shear-Stress Transport (SST)** model ([*Menter 1994*](./references.md#menter-1994); revised [*Menter, Kuntz & Langtry 2003*](./references.md#menter-kuntz-and-langtry-2003)) solving for turbulent kinetic energy `k` [m²/s²] and specific dissipation rate `ω` [1/s]:
+Implements the **Shear-Stress Transport (SST)** model ([*Menter, 1994*](./references.md#menter-1994); revised [*Menter, Kuntz, & Langtry, 2003*](./references.md#menter-kuntz-and-langtry-2003)) solving for turbulent kinetic energy `k` [m²/s²] and specific dissipation rate `ω` [1/s]:
 
 - **Eddy viscosity with Bradshaw shear-stress limiter**:
   `μ_t = ρ a₁ k / max(a₁ ω, S F₂)`  (`a₁ = 0.31`), preventing overprediction of eddy viscosity in adverse pressure gradients, where `S = sqrt(2 ε : ε)` is strain-rate magnitude and `F₂ = tanh(arg₂²)` activates in boundary layers.

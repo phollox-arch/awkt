@@ -18,7 +18,7 @@
 
 **AWKT** is a phonetic, *technically-sounding* way of saying *Aguacate*—Spanish for avocado—because avocados are good for everyone.
 
-As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its accelerated flexible andindependent kernels, alongside a weak-form-driven multiphysics architecture.
+As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its accelerated flexible and independent kernels, alongside a weak-form-driven multiphysics architecture.
 
 
 ## Features
