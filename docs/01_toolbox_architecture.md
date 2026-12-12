@@ -56,6 +56,7 @@ Multiple `WeakForm` objects targeting the same field and domain are accumulated 
 
 - **`LinearStaticSolver`**: Direct/iterative solve of linear problems (`K u = f`).
 - **`NewtonRaphsonSolver`**: Full/modified Newton (`jacobian_rebuild_freq` with LU caching), backtracking line search, iteration residual logging (`verbose=True`/`False`), and external progress `callback(it, norm, u)`.
+- **`SegregatedCoupledSolver`**: Block Gauss–Seidel Newton over user-defined `field_groups` (e.g., `[("v", "p"), ("nu_tilde",)]` or `[("v", "p"), ("k",), ("omega",)]`) sharing one monolithic `Assembler`, with per-block under-relaxation (`relaxations`), optional pseudo-time mass damping (`pseudo_dts`), multi-sweep inner iterations (`inner_iters`), and field positivity clamping (`field_bounds`), ideal as a segregated startup before a final coupled `NewtonRaphsonSolver` polish.
 - **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`), plus `callback`.
 - **`EigenSolver`**: Generalized symmetric and non-symmetric modal/stability solver (`K φ = λ M φ` and `solve_stability(u0, ...)` for linearized DAE stability `(-J(u_0)) φ = λ M φ` via complex shift-invert Arnoldi).
 - **Linear Backends**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with optional `"ilu"` or `"jacobi"` preconditioners) and optional `PETScBackend`.

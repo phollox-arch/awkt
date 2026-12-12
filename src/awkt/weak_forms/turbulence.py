@@ -1,0 +1,1070 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Turbulence modeling: algebraic LES (Smagorinsky, WALE, Vreman), wall helpers, SA & k-omega SST."""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, Optional, Sequence, Tuple, Union
+import numpy as np
+from numpy.typing import NDArray
+from scipy.spatial import cKDTree
+
+from awkt.mesh.geometry import Geometry, TagIdentifier
+from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.navier_stokes import IncompressibleNavierStokesForm
+
+WallDistanceSource = Union[
+    float,
+    Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    Callable[[NDArray[np.float64], float], NDArray[np.float64]],
+]
+
+
+def _smooth_pos(x: NDArray[np.float64], eps: float = 1e-12) -> NDArray[np.float64]:
+    """Smooth C-infinity strictly positive ``max(x, 0)`` approximation."""
+    return 0.5 * (x + np.sqrt(x * x + eps * eps))
+
+
+def _smooth_max(
+    a: NDArray[np.float64], b: Union[float, NDArray[np.float64]], eps: float = 1e-12
+) -> NDArray[np.float64]:
+    """Smooth C-infinity approximation to ``max(a, b)``."""
+    return b + _smooth_pos(a - b, eps=eps)
+
+
+def _extract_wall_sample_points(
+    geometry: Geometry, wall_boundaries: Sequence[TagIdentifier]
+) -> NDArray[np.float64]:
+    """Collect wall vertex coordinates and boundary element centroids for distance queries."""
+    target_tags = {geometry.resolve_tag(t) for t in wall_boundaries}
+    if not target_tags:
+        raise ValueError("wall_boundaries must contain at least one boundary tag or name.")
+
+    b_dim = max(geometry.spatial_dim - 1, 0)
+    pts_chunks: list[NDArray[np.float64]] = []
+    for blk in geometry.blocks:
+        if blk.ref_dim != b_dim:
+            continue
+        mask = np.isin(blk.physical_tags, list(target_tags))
+        if not np.any(mask):
+            continue
+        elems = blk.connectivity[mask]
+        elem_coords = geometry.coords[elems]  # (E, N, d)
+        pts_chunks.append(elem_coords.reshape(-1, geometry.spatial_dim))
+        pts_chunks.append(np.mean(elem_coords, axis=1))
+
+    if not pts_chunks:
+        raise ValueError(f"No boundary elements found matching wall_boundaries={wall_boundaries!r}.")
+    return np.unique(np.vstack(pts_chunks), axis=0)
+
+
+def make_wall_distance_callable(
+    geometry: Geometry,
+    wall_boundaries: Sequence[TagIdentifier],
+    min_dist: float = 1e-9,
+) -> Callable[[NDArray[np.float64], float], NDArray[np.float64]]:
+    """Build a KD-tree callable returning Euclidean distance to ``wall_boundaries`` at any coordinates."""
+    wall_pts = _extract_wall_sample_points(geometry, wall_boundaries)
+    tree = cKDTree(wall_pts)
+    d = geometry.spatial_dim
+    floor = float(min_dist)
+
+    def _eval_wall_distance(coords: NDArray[np.float64], time: float = 0.0) -> NDArray[np.float64]:
+        """Query exact nearest-wall Euclidean distance at quadrature or nodal points."""
+        _ = time
+        arr = np.asarray(coords, dtype=np.float64)
+        orig_shape = arr.shape[:-1]
+        dists, _ = tree.query(arr.reshape(-1, d))
+        return np.maximum(dists, floor).reshape(orig_shape)
+
+    return _eval_wall_distance
+
+
+def compute_wall_distance(
+    geometry: Geometry,
+    wall_boundaries: Sequence[TagIdentifier],
+    min_dist: float = 0.0,
+) -> NDArray[np.float64]:
+    """Compute nodal Euclidean wall distance ``d_w`` from ``wall_boundaries`` via ``cKDTree``."""
+    fn = make_wall_distance_callable(geometry, wall_boundaries, min_dist=min_dist)
+    return fn(geometry.coords, 0.0)
+
+
+def _eval_wall_distance_from_ctx(
+    ctx: ElementEvalContext,
+    wall_distance: Optional[WallDistanceSource],
+    min_dist: float = 1e-8,
+) -> NDArray[np.float64]:
+    """Evaluate wall distance ``(E, Q)`` from ``wall_distance`` callable/scalar or ``MaterialDB``."""
+    if wall_distance is not None:
+        if callable(wall_distance):
+            try:
+                vals = wall_distance(ctx.coords, ctx.time)  # type: ignore[call-arg]
+            except TypeError:
+                vals = wall_distance(ctx.coords)  # type: ignore[call-arg]
+            return np.maximum(np.asarray(vals, dtype=np.float64), min_dist)
+        return np.full((ctx.n_elem, ctx.n_qp), max(float(wall_distance), min_dist), dtype=np.float64)
+
+    for key in ("wall_distance", "d_w"):
+        if ctx.material.has(key):
+            return np.maximum(
+                ctx.material.evaluate(
+                    key,
+                    n_elem=ctx.n_elem,
+                    n_qp=ctx.n_qp,
+                    fields=ctx.field_values,
+                    coords=ctx.coords,
+                    time=ctx.time,
+                ),
+                min_dist,
+            )
+    raise ValueError(
+        "RANS turbulence weak form requires wall distance: pass `wall_distance=make_wall_distance_callable(...)` "
+        "or assign `'wall_distance'` / `'d_w'` in MaterialDB."
+    )
+
+
+def _eval_molecular_rho_mu(
+    ctx: ElementEvalContext,
+    rho_override: Optional[float],
+    mu_override: Optional[float],
+) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Evaluate fluid density ``rho`` and molecular dynamic viscosity ``mu``."""
+    if rho_override is not None:
+        rho = np.full((ctx.n_elem, ctx.n_qp), rho_override, dtype=np.float64)
+    else:
+        rho = ctx.material.evaluate(
+            "rho",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+            default=1.0,
+        )
+    if mu_override is not None:
+        mu = np.full((ctx.n_elem, ctx.n_qp), mu_override, dtype=np.float64)
+    else:
+        mu = ctx.material.evaluate(
+            "mu",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+        )
+    return rho, mu
+
+
+# ==============================================================================
+# Phase A: Algebraic LES (Smagorinsky, WALE, Vreman)
+# ==============================================================================
+
+
+class LESNavierStokesForm(IncompressibleNavierStokesForm):
+    """Incompressible Navier-Stokes with algebraic subgrid-scale LES eddy viscosity.
+
+    Supports three standard subgrid models:
+        - ``"smagorinsky"``: ``mu_t = rho * (C_s * Delta)^2 * |S|`` with exact analytical
+          ``dmu_t / d(grad v)`` Newton tangent.
+        - ``"wale"`` (Nicoud & Ducros 1999): traceless velocity-gradient squared operator
+          recovering near-wall ``y^3`` scaling automatically.
+        - ``"vreman"`` (Vreman 2004): invariant-based eddy viscosity that vanishes cleanly
+          in zero-vorticity and pure laminar planar shear flows.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        pres_field: str = "p",
+        domains: Sequence[TagIdentifier] = (),
+        model: str = "smagorinsky",
+        cs: float = 0.17,
+        cw: float = 0.325,
+        cv: float = 0.07,
+        mu: Optional[float] = None,
+        gdot_reg: float = 1e-8,
+        name: str = "les_navier_stokes",
+        stabilization: bool = True,
+        supg_scale: float = 1.0,
+        pspg_scale: float = 1.0,
+        lsic_scale: float = 0.5,
+        v_ref: float = 1e-12,
+        pressure_penalty: float = 0.0,
+        quadrature_order: Optional[int] = None,
+    ) -> None:
+        """Initialize LES incompressible Navier-Stokes weak form."""
+        model_norm = model.lower()
+        if model_norm not in ("smagorinsky", "wale", "vreman"):
+            raise ValueError(f"Unknown LES model {model!r}; expected 'smagorinsky', 'wale', or 'vreman'.")
+        super().__init__(
+            vel_field=vel_field,
+            pres_field=pres_field,
+            domains=domains,
+            name=name,
+            mu=mu,
+            stabilization=stabilization,
+            supg_scale=supg_scale,
+            pspg_scale=pspg_scale,
+            lsic_scale=lsic_scale,
+            v_ref=v_ref,
+            pressure_penalty=pressure_penalty,
+            quadrature_order=quadrature_order,
+        )
+        self.model = model_norm
+        self.cs = float(cs)
+        self.cw = float(cw)
+        self.cv = float(cv)
+        self.gdot_reg = float(gdot_reg)
+
+    def _eval_mu_and_tangent(
+        self, ctx: ElementEvalContext, grad_v: NDArray[np.float64]
+    ) -> Tuple[Optional[NDArray[np.float64]], Optional[NDArray[np.float64]], Optional[NDArray[np.float64]]]:
+        """Return ``(mu_mol + mu_t, dmu_dgdot / gdot, eps)`` for the chosen LES model."""
+        d = ctx.spatial_dim
+        mu_mol = self._eval_mu(ctx)
+        rho = ctx.material.evaluate(
+            "rho",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+            default=1.0,
+        )
+        vol = np.sum(ctx.jxw, axis=1)
+        delta = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None]
+        eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
+
+        if self.model == "smagorinsky":
+            gdot = np.sqrt(2.0 * np.sum(eps * eps, axis=(-2, -1)) + self.gdot_reg * self.gdot_reg)
+            coeff = rho * (self.cs * delta) ** 2
+            mu_t = coeff * gdot
+            return mu_mol + mu_t, coeff / gdot, eps
+
+        if self.model == "wale":
+            g_sq = np.einsum("eqik,eqkj->eqij", grad_v, grad_v)
+            tr_gsq = np.einsum("eqii->eq", g_sq)
+            eye_d = np.eye(d, dtype=np.float64)[None, None, :, :]
+            s_d = 0.5 * (g_sq + np.swapaxes(g_sq, -1, -2)) - (tr_gsq / float(d))[..., None, None] * eye_d
+            sd2 = np.maximum(np.sum(s_d * s_d, axis=(-2, -1)), 0.0)
+            s2 = np.maximum(np.sum(eps * eps, axis=(-2, -1)), 0.0)
+            num = np.power(sd2, 1.5)
+            den = np.power(s2, 2.5) + np.power(sd2, 1.25) + 1e-24
+            mu_t = rho * (self.cw * delta) ** 2 * (num / den)
+            return mu_mol + mu_t, None, None
+
+        # Vreman (2004): beta = Delta^2 * alpha^T alpha; B_beta = 0.5 * (tr(beta)^2 - tr(beta^2))
+        beta = (delta * delta)[..., None, None] * np.einsum("eqki,eqkj->eqij", grad_v, grad_v)
+        tr_b = np.einsum("eqii->eq", beta)
+        tr_b2 = np.sum(beta * beta, axis=(-2, -1))
+        b_beta = np.maximum(0.5 * (tr_b * tr_b - tr_b2), 0.0)
+        alpha_sq = np.sum(grad_v * grad_v, axis=(-2, -1))
+        ratio = np.where(alpha_sq > 1e-24, b_beta / np.maximum(alpha_sq, 1e-24), 0.0)
+        mu_t = rho * self.cv * np.sqrt(ratio)
+        return mu_mol + mu_t, None, None
+
+
+# ==============================================================================
+# Phase B: Wall-Law Boundary Form (Reichardt Smooth Law of the Wall)
+# ==============================================================================
+
+
+def _solve_reichardt_friction_vel(
+    u_tang: NDArray[np.float64],
+    y_wall: float,
+    nu: NDArray[np.float64],
+    kappa: float = 0.41,
+) -> NDArray[np.float64]:
+    """Solve ``u_tang = u_tau * u+(u_tau * y_wall / nu)`` via Reichardt's smooth wall law."""
+    # Start from laminar viscous sublayer estimate or log-law estimate
+    u_tau = np.sqrt(np.maximum(nu * u_tang / max(y_wall, 1e-9), 1e-20))
+    for _ in range(6):
+        y_p = np.maximum(u_tau * y_wall / np.maximum(nu, 1e-16), 1e-12)
+        e1 = np.exp(-y_p / 11.0)
+        e2 = np.exp(-y_p / 3.0)
+        u_plus = (1.0 / kappa) * np.log1p(kappa * y_p) + 7.8 * (1.0 - e1 - (y_p / 11.0) * e2)
+        du_dy = 1.0 / (1.0 + kappa * y_p) + 7.8 * (e1 / 11.0 - (1.0 / 11.0) * e2 * (1.0 - y_p / 3.0))
+        f = u_tau * u_plus - u_tang
+        df = u_plus + y_p * du_dy
+        u_tau = np.maximum(u_tau - f / np.maximum(df, 1e-12), 1e-12)
+    return u_tau
+
+
+class TurbulentWallLawBCForm(WeakForm):
+    """Tangential wall-shear traction boundary form using Reichardt's smooth law of the wall.
+
+    Adds boundary resistance ``int_Gamma rho * u_tau^2 * (v_t / |v_t|) . w dGamma``
+    on wall patches for coarse boundary-layer meshes that do not resolve ``y+ ~ 1``.
+    Optional ``normal_penalty`` weakly enforces impermeability ``v . n = 0``.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        domains: Sequence[TagIdentifier] = (),
+        y_wall: float = 1e-3,
+        rho: Optional[float] = None,
+        mu: Optional[float] = None,
+        kappa: float = 0.41,
+        normal_penalty: float = 0.0,
+        u_reg: float = 1e-8,
+        name: str = "turbulent_wall_law_bc",
+        quadrature_order: Optional[int] = None,
+    ) -> None:
+        """Initialize smooth wall-function traction boundary weak form."""
+        super().__init__(
+            name=name,
+            fields=(vel_field,),
+            domains=domains,
+            is_boundary=True,
+            quadrature_order=quadrature_order,
+            requires_material=(rho is None or mu is None),
+        )
+        self.vel_field = vel_field
+        self.y_wall = float(y_wall)
+        self.rho = float(rho) if rho is not None else None
+        self.mu = float(mu) if mu is not None else None
+        self.kappa = float(kappa)
+        self.normal_penalty = float(normal_penalty)
+        self.u_reg = float(u_reg)
+
+    def _assemble_bc(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble wall shear residual and finite-difference-consistent tangent."""
+        if ctx.normals is None:
+            raise ValueError("TurbulentWallLawBCForm requires boundary element normals.")
+        v = ctx.field_values[self.vel_field]  # (E, Q, d)
+        n = ctx.normals
+        d = ctx.spatial_dim
+        rho, mu = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+        nu = mu / np.maximum(rho, 1e-16)
+
+        def _traction(v_loc: NDArray[np.float64]) -> NDArray[np.float64]:
+            """Evaluate opposing tangential wall shear + optional normal impermeability penalty."""
+            vn = np.einsum("eqi,eqi->eq", v_loc, n)
+            v_tang = v_loc - vn[..., None] * n
+            u_tang_sq = np.sum(v_tang * v_tang, axis=-1) + self.u_reg * self.u_reg
+            u_tang = np.sqrt(u_tang_sq)
+            u_tau = _solve_reichardt_friction_vel(u_tang, self.y_wall, nu, kappa=self.kappa)
+            # Wall shear vector opposing tangential flow: rho * u_tau^2 * (v_tang / u_tang)
+            tau_vec = (rho * (u_tau * u_tau) / u_tang)[..., None] * v_tang
+            if self.normal_penalty != 0.0:
+                tau_vec = tau_vec + (self.normal_penalty * vn)[..., None] * n
+            return tau_vec
+
+        E, _Q, N = ctx.n_elem, ctx.n_qp, ctx.n_nodes
+        trac = _traction(v)
+        Re = np.einsum("qa,eqi,eq->eai", ctx.N, trac, ctx.jxw).reshape(E, N * d)
+        Ke = None
+        if compute_jacobian:
+            dtrac_dv = np.zeros((E, _Q, d, d), dtype=np.float64)
+            eps_fd = 1e-7 * max(float(np.max(np.abs(v))), 1.0)
+            for j in range(d):
+                dv = np.zeros_like(v)
+                dv[..., j] = eps_fd
+                dtrac_dv[..., j] = (_traction(v + dv) - _traction(v - dv)) / (2.0 * eps_fd)
+            Ke = np.einsum("qa,eqij,qb,eq->eaibj", ctx.N, dtrac_dv, ctx.N, ctx.jxw).reshape(E, N * d, N * d)
+        return Ke, Re
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return ``(Ke, Re)`` for turbulent wall-law traction BC."""
+        Ke, Re = self._assemble_bc(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return boundary residual for turbulent wall-law traction BC."""
+        _, Re = self._assemble_bc(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return boundary Jacobian for turbulent wall-law traction BC."""
+        Ke, _ = self._assemble_bc(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke
+
+
+# ==============================================================================
+# Phase C: RANS Momentum Coupling, Spalart-Allmaras, and Menter k-omega SST
+# ==============================================================================
+
+
+def _sa_eddy_viscosity(
+    nu_tilde: NDArray[np.float64], rho: NDArray[np.float64], mu: NDArray[np.float64]
+) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute SA eddy viscosity ``mu_t`` and ``d(mu_t)/d(nu_tilde)`` smoothly across ``nu_tilde = 0``."""
+    c_v1_cube = 7.1**3
+    nu_mol = mu / np.maximum(rho, 1e-16)
+    chi = nu_tilde / np.maximum(nu_mol, 1e-20)
+    pos = chi > 0.0
+    chi_pos = np.where(pos, chi, 0.0)
+    chi3 = chi_pos**3
+    denom = chi3 + c_v1_cube
+    f_v1 = np.where(pos, chi3 / denom, 0.0)
+    # df_v1 / dchi = 3 * chi^2 * c_v1^3 / (chi^3 + c_v1^3)^2
+    df_v1 = np.where(pos, 3.0 * (chi_pos**2) * c_v1_cube / (denom * denom), 0.0)
+    mu_t = np.where(pos, rho * nu_tilde * f_v1, 0.0)
+    dmu_dnt = np.where(pos, rho * (f_v1 + chi_pos * df_v1), 0.0)
+    return mu_t, dmu_dnt
+
+
+def _sst_eddy_viscosity_and_blend(
+    k_val: NDArray[np.float64],
+    omega_val: NDArray[np.float64],
+    grad_v: NDArray[np.float64],
+    d_w: NDArray[np.float64],
+    rho: NDArray[np.float64],
+    mu: NDArray[np.float64],
+    k_reg: float = 1e-10,
+    omega_min: float = 1e-3,
+    s_reg: float = 1e-8,
+) -> Tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compute Menter SST ``(mu_t, k_pos, w_pos, f2)`` using smooth realizable bounds."""
+    nu_mol = mu / np.maximum(rho, 1e-16)
+    k_pos = _smooth_pos(k_val, eps=k_reg)
+    w_pos = _smooth_max(omega_val, omega_min, eps=0.05 * omega_min)
+    eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
+    s_mag = np.sqrt(2.0 * np.sum(eps * eps, axis=(-2, -1)) + s_reg * s_reg)
+
+    arg2 = np.maximum(2.0 * np.sqrt(k_pos) / (0.09 * w_pos * d_w), 500.0 * nu_mol / (d_w * d_w * w_pos))
+    arg2_cap = np.minimum(arg2, 20.0)
+    f2 = np.tanh(arg2_cap * arg2_cap)
+
+    a1 = 0.31
+    denom = _smooth_max(a1 * w_pos, s_mag * f2, eps=1e-8)
+    mu_t = rho * a1 * k_pos / denom
+    return mu_t, k_pos, w_pos, f2
+
+
+class RANSNavierStokesForm(IncompressibleNavierStokesForm):
+    """Coupled RANS momentum + continuity weak form reading SA ``nu_tilde`` or SST ``(k, omega)``.
+
+    Pairs additively on the same ``DOFManager`` with either :class:`SpalartAllmarasForm`
+    (``turb_model='spalart_allmaras'``) or :class:`KOmegaSSTForm` (``turb_model='k_omega_sst'``).
+    Assembles momentum-pressure blocks plus exact ``K_{v, turb}`` eddy-viscosity tangents.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        pres_field: str = "p",
+        turb_model: str = "spalart_allmaras",
+        nu_tilde_field: str = "nu_tilde",
+        k_field: str = "k",
+        omega_field: str = "omega",
+        wall_distance: Optional[WallDistanceSource] = None,
+        domains: Sequence[TagIdentifier] = (),
+        rho: Optional[float] = None,
+        mu: Optional[float] = None,
+        stabilization: bool = True,
+        supg_scale: float = 1.0,
+        pspg_scale: float = 1.0,
+        lsic_scale: float = 0.5,
+        v_ref: float = 1e-12,
+        pressure_penalty: float = 0.0,
+        quadrature_order: Optional[int] = None,
+        name: str = "rans_navier_stokes",
+    ) -> None:
+        """Initialize coupled RANS incompressible Navier-Stokes weak form."""
+        tm = turb_model.lower()
+        if tm not in ("spalart_allmaras", "k_omega_sst"):
+            raise ValueError(
+                f"Unknown turb_model {turb_model!r}; expected 'spalart_allmaras' or 'k_omega_sst'."
+            )
+        super().__init__(
+            vel_field=vel_field,
+            pres_field=pres_field,
+            domains=domains,
+            name=name,
+            mu=mu,
+            stabilization=stabilization,
+            supg_scale=supg_scale,
+            pspg_scale=pspg_scale,
+            lsic_scale=lsic_scale,
+            v_ref=v_ref,
+            pressure_penalty=pressure_penalty,
+            quadrature_order=quadrature_order,
+        )
+        self.turb_model = tm
+        self.nu_tilde_field = nu_tilde_field
+        self.k_field = k_field
+        self.omega_field = omega_field
+        self.wall_distance = wall_distance
+        self.rho = float(rho) if rho is not None else None
+        self.requires_material = self.rho is None or self.mu is None
+        self.turb_fields: Tuple[str, ...] = (
+            (nu_tilde_field,) if tm == "spalart_allmaras" else (k_field, omega_field)
+        )
+        self.fields = (vel_field, pres_field, *self.turb_fields)
+
+    def _eval_rho_and_force(self, ctx: ElementEvalContext) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Evaluate fluid density (supporting inline ``rho`` override) and body force."""
+        rho_mat, bf = super()._eval_rho_and_force(ctx)
+        if self.rho is not None:
+            rho_mat = np.full((ctx.n_elem, ctx.n_qp), self.rho, dtype=np.float64)
+        return rho_mat, bf
+
+    def _eval_mu(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return effective dynamic viscosity ``mu + mu_t`` from active turbulence field(s)."""
+        rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+        if self.turb_model == "spalart_allmaras":
+            mu_t, _ = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
+        else:
+            d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+            mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(
+                ctx.field_values[self.k_field],
+                ctx.field_values[self.omega_field],
+                ctx.field_gradients[self.vel_field],
+                d_w,
+                rho,
+                mu_mol,
+            )
+        return mu_mol + mu_t
+
+    def _assemble_rans(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble `(v, p)` blocks + turbulence couplings into ``(v, p, *turb_fields)`` arrays."""
+        if not compute_jacobian:
+            Re_vp = super().compute_element_residual(ctx)
+            E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+            n_vp = N * (d + 1)
+            n_t = len(self.turb_fields) * N
+            Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
+            Re[:, :n_vp] = Re_vp
+            return None, Re
+
+        Ke_vp, Re_vp = super().compute_element_system(ctx)
+        E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
+        n_vp = N * (d + 1)
+        n_t = len(self.turb_fields) * N
+        Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
+        Ke = np.zeros((E, n_vp + n_t, n_vp + n_t), dtype=np.float64)
+        Re[:, :n_vp] = Re_vp
+        Ke[:, :n_vp, :n_vp] = Ke_vp
+
+        # Central FD sensitivity of (Re_v, Re_p) w.r.t. nodal turbulence values (exact d(mu_t)/d(turb))
+        for t_idx, fname in enumerate(self.turb_fields):
+            f_base = ctx.field_values[fname]
+            scale = max(float(np.max(np.abs(f_base))), 1.0)
+            eps_fd = 1e-6 * scale
+            col_offset = n_vp + t_idx * N
+            for b in range(N):
+                phi_b = ctx.N[:, b][None, :] * eps_fd  # (1, Q)
+                f_p = dict(ctx.field_values)
+                f_m = dict(ctx.field_values)
+                f_p[fname] = f_base + phi_b
+                f_m[fname] = f_base - phi_b
+                ctx_p = ElementEvalContext(
+                    n_elem=ctx.n_elem, n_qp=ctx.n_qp, n_nodes=ctx.n_nodes, spatial_dim=ctx.spatial_dim,
+                    ref_dim=ctx.ref_dim, N=ctx.N, grad_N=ctx.grad_N, jxw=ctx.jxw, coords=ctx.coords,
+                    normals=ctx.normals, field_values=f_p, field_gradients=ctx.field_gradients,
+                    material=ctx.material, time=ctx.time, field_values_prev=ctx.field_values_prev, dt=ctx.dt,
+                )
+                ctx_m = ElementEvalContext(
+                    n_elem=ctx.n_elem, n_qp=ctx.n_qp, n_nodes=ctx.n_nodes, spatial_dim=ctx.spatial_dim,
+                    ref_dim=ctx.ref_dim, N=ctx.N, grad_N=ctx.grad_N, jxw=ctx.jxw, coords=ctx.coords,
+                    normals=ctx.normals, field_values=f_m, field_gradients=ctx.field_gradients,
+                    material=ctx.material, time=ctx.time, field_values_prev=ctx.field_values_prev, dt=ctx.dt,
+                )
+                Re_p = super().compute_element_residual(ctx_p)
+                Re_m = super().compute_element_residual(ctx_m)
+                Ke[:, :n_vp, col_offset + b] = (Re_p - Re_m) / (2.0 * eps_fd)
+
+        return Ke, Re
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return coupled element ``(Ke, Re)`` on ``(v, p, *turb_fields)``."""
+        Ke, Re = self._assemble_rans(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return element residual on ``(v, p, *turb_fields)``."""
+        _, Re = self._assemble_rans(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return element Jacobian on ``(v, p, *turb_fields)``."""
+        Ke, _ = self._assemble_rans(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke
+
+
+class SpalartAllmarasForm(WeakForm):
+    """One-equation Spalart-Allmaras (SA-negative smooth formulation) turbulence transport form.
+
+    Assembles the stabilized ``nu_tilde`` equation on ``(vel_field, nu_tilde_field)``,
+    designed to compose additively with :class:`RANSNavierStokesForm`.
+    Supports ``TransientSolver`` / pseudo-time stepping via :meth:`compute_element_mass`.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        nu_tilde_field: str = "nu_tilde",
+        wall_distance: Optional[WallDistanceSource] = None,
+        domains: Sequence[TagIdentifier] = (),
+        rho: Optional[float] = None,
+        mu: Optional[float] = None,
+        supg: bool = True,
+        supg_scale: float = 1.0,
+        quadrature_order: Optional[int] = None,
+        name: str = "spalart_allmaras",
+    ) -> None:
+        """Initialize Spalart-Allmaras transport weak form."""
+        super().__init__(
+            name=name,
+            fields=(vel_field, nu_tilde_field),
+            domains=domains,
+            is_boundary=False,
+            quadrature_order=quadrature_order,
+            requires_material=(rho is None or mu is None),
+        )
+        self.vel_field = vel_field
+        self.nu_tilde_field = nu_tilde_field
+        self.wall_distance = wall_distance
+        self.rho = float(rho) if rho is not None else None
+        self.mu = float(mu) if mu is not None else None
+        self.supg = bool(supg)
+        self.supg_scale = float(supg_scale)
+
+    def _sa_residual_blocks(
+        self,
+        ctx: ElementEvalContext,
+        v: NDArray[np.float64],
+        grad_v: NDArray[np.float64],
+        nt: NDArray[np.float64],
+        grad_nt: NDArray[np.float64],
+        d_w: NDArray[np.float64],
+        nu_mol: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """Evaluate SA-negative transport residual ``Re_nt`` of shape ``(E, N)``."""
+        sigma = 2.0 / 3.0
+        cb1, cb2, kappa = 0.1355, 0.622, 0.41
+        cw1 = cb1 / (kappa * kappa) + (1.0 + cb2) / sigma
+        cw2, cw3, cv1, cn1 = 0.3, 2.0, 7.1, 16.0
+        cv1_3 = cv1**3
+        cw3_6 = cw3**6
+
+        # Vorticity magnitude Omega = sqrt(2 * W : W)
+        W = 0.5 * (grad_v - np.swapaxes(grad_v, -1, -2))
+        omega_mag = np.sqrt(2.0 * np.sum(W * W, axis=(-2, -1)) + 1e-16)
+
+        chi = nt / np.maximum(nu_mol, 1e-20)
+        pos = chi >= 0.0
+        chi_p = np.where(pos, chi, 0.0)
+        chi_p3 = chi_p**3
+        fv1 = chi_p3 / (chi_p3 + cv1_3)
+        fv2 = 1.0 - chi_p / (1.0 + chi_p * fv1)
+        S_bar = nt / (kappa * kappa * d_w * d_w) * fv2
+        S_tilde = np.where(
+            S_bar >= -0.7 * omega_mag,
+            omega_mag + S_bar,
+            omega_mag + omega_mag * (0.49 * omega_mag + 0.9 * S_bar) / ((0.9 - 2.0 * 0.7) * omega_mag - S_bar),
+        )
+        S_tilde = np.maximum(S_tilde, 1e-10)
+        r = np.minimum(nt / (S_tilde * kappa * kappa * d_w * d_w), 10.0)
+        g = r + cw2 * (np.power(r, 6) - r)
+        fw = g * np.power((1.0 + cw3_6) / (np.power(g, 6) + cw3_6), 1.0 / 6.0)
+
+        # Negative branch (Allmaras 2012) guarantees smooth C^1 transition across nt=0
+        chi3 = chi**3
+        fn = (cn1 + chi3) / np.where(np.abs(cn1 - chi3) > 1e-12, cn1 - chi3, 1e-12)
+        diff_pos = (nu_mol + nt) / sigma
+        diff_neg = (nu_mol + nt * fn) / sigma
+        diff_coeff = np.where(pos, diff_pos, diff_neg)
+
+        prod_pos = cb1 * S_tilde * nt
+        dest_pos = cw1 * fw * (nt / d_w) ** 2
+        prod_neg = cb1 * omega_mag * nt
+        dest_neg = -cw1 * (nt / d_w) ** 2
+        src = np.where(pos, prod_pos - dest_pos, prod_neg - dest_neg)
+
+        adv = np.einsum("eqd,eqd->eq", v, grad_nt)
+        grad_nt_sq = np.sum(grad_nt * grad_nt, axis=-1)
+        cross_diff = (cb2 / sigma) * grad_nt_sq
+        r_strong = adv - cross_diff - src
+
+        inv_dt = (
+            1.0 / ctx.dt
+            if (ctx.dt is not None and ctx.dt > 0.0 and self.nu_tilde_field in ctx.field_values_prev)
+            else 0.0
+        )
+        if inv_dt > 0.0:
+            r_strong = r_strong + inv_dt * (nt - ctx.field_values_prev[self.nu_tilde_field])
+
+        Re_nt = np.einsum("qa,eq,eq->ea", ctx.N, r_strong, ctx.jxw)
+        Re_nt += np.einsum("eq,eqad,eqd,eq->ea", diff_coeff, ctx.grad_N, grad_nt, ctx.jxw)
+
+        if self.supg:
+            vol = np.sum(ctx.jxw, axis=1)
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+            v_sq = np.sum(v * v, axis=-1)
+            denom = np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * diff_coeff / (h_e * h_e)) ** 2 + 1e-24)
+            tau = self.supg_scale / denom
+            v_dot_gN = np.einsum("eqd,eqad->eqa", v, ctx.grad_N)
+            Re_nt += np.einsum("eq,eqa,eq,eq->ea", tau, v_dot_gN, r_strong, ctx.jxw)
+        return Re_nt
+
+    def _assemble_sa(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble SA residual and element-local central-FD Jacobian."""
+        if ctx.grad_N is None:
+            raise ValueError("SpalartAllmarasForm requires volume gradients grad_N.")
+
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_edof = n_v + N
+        v = ctx.field_values[self.vel_field]
+        grad_v = ctx.field_gradients[self.vel_field]
+        nt = ctx.field_values[self.nu_tilde_field]
+        grad_nt = ctx.field_gradients[self.nu_tilde_field]
+        d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+        rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+        nu_mol = mu_mol / np.maximum(rho, 1e-16)
+
+        Re = np.zeros((E, n_edof), dtype=np.float64)
+        Re[:, n_v:] = self._sa_residual_blocks(ctx, v, grad_v, nt, grad_nt, d_w, nu_mol)
+        if not compute_jacobian:
+            return None, Re
+
+        Ke = np.zeros((E, n_edof, n_edof), dtype=np.float64)
+        eps_v = 1e-7 * max(float(np.max(np.abs(v))), 1.0)
+        for a in range(N):
+            na = ctx.N[:, a][None, :, None]
+            gna = ctx.grad_N[:, :, a, :]  # (E, Q, d)
+            for comp in range(d):
+                dv = np.zeros_like(v)
+                dv[..., comp] = na[..., 0] * eps_v
+                dgv = np.zeros_like(grad_v)
+                dgv[:, :, comp, :] = gna * eps_v
+                rp = self._sa_residual_blocks(ctx, v + dv, grad_v + dgv, nt, grad_nt, d_w, nu_mol)
+                rm = self._sa_residual_blocks(ctx, v - dv, grad_v - dgv, nt, grad_nt, d_w, nu_mol)
+                Ke[:, n_v:, a * d + comp] = (rp - rm) / (2.0 * eps_v)
+
+        eps_nt = 1e-7 * max(float(np.max(np.abs(nt))), float(np.max(nu_mol)), 1e-4)
+        for a in range(N):
+            dnt = ctx.N[:, a][None, :] * eps_nt
+            dgnt = ctx.grad_N[:, :, a, :] * eps_nt
+            rp = self._sa_residual_blocks(ctx, v, grad_v, nt + dnt, grad_nt + dgnt, d_w, nu_mol)
+            rm = self._sa_residual_blocks(ctx, v, grad_v, nt - dnt, grad_nt - dgnt, d_w, nu_mol)
+            Ke[:, n_v:, n_v + a] = (rp - rm) / (2.0 * eps_nt)
+        return Ke, Re
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Consistent mass matrix on ``nu_tilde`` only (zero on coupled ``v`` rows)."""
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_edof = n_v + N
+        Me = np.zeros((E, n_edof, n_edof), dtype=np.float64)
+        Me[:, n_v:, n_v:] = np.einsum("qa,qb,eq->eab", ctx.N, ctx.N, ctx.jxw)
+        return Me
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return ``(Ke, Re)`` for Spalart-Allmaras transport."""
+        Ke, Re = self._assemble_sa(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return residual for Spalart-Allmaras transport."""
+        _, Re = self._assemble_sa(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return Jacobian for Spalart-Allmaras transport."""
+        Ke, _ = self._assemble_sa(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke
+
+
+class KOmegaSSTForm(WeakForm):
+    """Menter (2003) two-equation SST k-omega turbulence transport form.
+
+    Assembles stabilized ``(k, omega)`` transport equations on ``(vel_field, k_field, omega_field)``
+    with smooth positivity bounds, ``F1`` inner/outer blending, bounded shear production,
+    and ``compute_element_mass`` for transient/pseudo-time stepping. Composes additively with
+    :class:`RANSNavierStokesForm`.
+    """
+
+    def __init__(
+        self,
+        vel_field: str = "v",
+        k_field: str = "k",
+        omega_field: str = "omega",
+        wall_distance: Optional[WallDistanceSource] = None,
+        domains: Sequence[TagIdentifier] = (),
+        rho: Optional[float] = None,
+        mu: Optional[float] = None,
+        k_reg: float = 1e-10,
+        omega_min: float = 1e-3,
+        supg: bool = True,
+        supg_scale: float = 1.0,
+        quadrature_order: Optional[int] = None,
+        name: str = "k_omega_sst",
+    ) -> None:
+        """Initialize Menter SST k-omega transport weak form."""
+        super().__init__(
+            name=name,
+            fields=(vel_field, k_field, omega_field),
+            domains=domains,
+            is_boundary=False,
+            quadrature_order=quadrature_order,
+            requires_material=(rho is None or mu is None),
+        )
+        self.vel_field = vel_field
+        self.k_field = k_field
+        self.omega_field = omega_field
+        self.wall_distance = wall_distance
+        self.rho = float(rho) if rho is not None else None
+        self.mu = float(mu) if mu is not None else None
+        self.k_reg = float(k_reg)
+        self.omega_min = float(omega_min)
+        self.supg = bool(supg)
+        self.supg_scale = float(supg_scale)
+
+    def _sst_residual_blocks(
+        self,
+        ctx: ElementEvalContext,
+        v: NDArray[np.float64],
+        grad_v: NDArray[np.float64],
+        k_val: NDArray[np.float64],
+        grad_k: NDArray[np.float64],
+        w_val: NDArray[np.float64],
+        grad_w: NDArray[np.float64],
+        d_w: NDArray[np.float64],
+        rho: NDArray[np.float64],
+        mu_mol: NDArray[np.float64],
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Evaluate ``(Re_k, Re_w)`` of shapes ``(E, N)`` for Menter SST 2003."""
+        nu_mol = mu_mol / np.maximum(rho, 1e-16)
+        mu_t, k_pos, w_pos, _f2 = _sst_eddy_viscosity_and_blend(
+            k_val, w_val, grad_v, d_w, rho, mu_mol, k_reg=self.k_reg, omega_min=self.omega_min
+        )
+        beta_star = 0.09
+        sig_w2 = 0.856
+
+        gk_gw = np.sum(grad_k * grad_w, axis=-1)
+        cd_kw = np.maximum(2.0 * rho * sig_w2 * gk_gw / w_pos, 1e-10)
+        arg1 = np.minimum(
+            np.maximum(np.sqrt(k_pos) / (beta_star * w_pos * d_w), 500.0 * nu_mol / (d_w * d_w * w_pos)),
+            4.0 * rho * sig_w2 * k_pos / (cd_kw * d_w * d_w),
+        )
+        f1 = np.tanh(np.power(np.minimum(arg1, 20.0), 4))
+
+        sig_k = 0.85 * f1 + 1.0 * (1.0 - f1)
+        sig_w = 0.50 * f1 + 0.856 * (1.0 - f1)
+        beta = 0.075 * f1 + 0.0828 * (1.0 - f1)
+        gamma = (5.0 / 9.0) * f1 + 0.44 * (1.0 - f1)
+
+        diff_k = mu_mol + sig_k * mu_t
+        diff_w = mu_mol + sig_w * mu_t
+
+        eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
+        s_sq = 2.0 * np.sum(eps * eps, axis=(-2, -1))
+        pk_raw = mu_t * s_sq
+        pk_cap = 10.0 * beta_star * rho * k_pos * w_pos
+        p_k = np.minimum(pk_raw, pk_cap)
+        # Algebraically cancel mu_t in omega production to avoid 0/0 spikes near k=0 walls
+        nu_t = np.maximum(mu_t / np.maximum(rho, 1e-16), 1e-16)
+        prod_w = gamma * rho * np.minimum(s_sq, pk_cap / (rho * nu_t))
+        cross_w = 2.0 * (1.0 - f1) * rho * sig_w2 * gk_gw / w_pos
+
+        adv_k = rho * np.einsum("eqd,eqd->eq", v, grad_k)
+        adv_w = rho * np.einsum("eqd,eqd->eq", v, grad_w)
+        r_k = adv_k - p_k + beta_star * rho * w_pos * k_pos
+        r_w = adv_w - prod_w + beta * rho * w_pos * w_pos - cross_w
+
+        if ctx.dt is not None and ctx.dt > 0.0:
+            inv_dt = 1.0 / ctx.dt
+            if self.k_field in ctx.field_values_prev:
+                r_k = r_k + rho * inv_dt * (k_val - ctx.field_values_prev[self.k_field])
+            if self.omega_field in ctx.field_values_prev:
+                r_w = r_w + rho * inv_dt * (w_val - ctx.field_values_prev[self.omega_field])
+
+        Re_k = np.einsum("qa,eq,eq->ea", ctx.N, r_k, ctx.jxw) + np.einsum(
+            "eq,eqad,eqd,eq->ea", diff_k, ctx.grad_N, grad_k, ctx.jxw
+        )
+        Re_w = np.einsum("qa,eq,eq->ea", ctx.N, r_w, ctx.jxw) + np.einsum(
+            "eq,eqad,eqd,eq->ea", diff_w, ctx.grad_N, grad_w, ctx.jxw
+        )
+
+        if self.supg:
+            vol = np.sum(ctx.jxw, axis=1)
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+            v_sq = np.sum(v * v, axis=-1)
+            v_dot_gN = np.einsum("eqd,eqad->eqa", v, ctx.grad_N)
+            tau_k = self.supg_scale / np.sqrt(
+                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_k / rho) / (h_e * h_e)) ** 2 + 1e-24
+            )
+            tau_w = self.supg_scale / np.sqrt(
+                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_w / rho) / (h_e * h_e)) ** 2 + 1e-24
+            )
+            Re_k += np.einsum("eq,eqa,eq,eq->ea", tau_k, v_dot_gN, r_k, ctx.jxw)
+            Re_w += np.einsum("eq,eqa,eq,eq->ea", tau_w, v_dot_gN, r_w, ctx.jxw)
+
+        return Re_k, Re_w
+
+    def _assemble_sst(
+        self, ctx: ElementEvalContext, compute_jacobian: bool
+    ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
+        """Assemble SST k-omega residuals and element-local central-FD Jacobians."""
+        if ctx.grad_N is None:
+            raise ValueError("KOmegaSSTForm requires volume gradients grad_N.")
+
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_edof = n_v + 2 * N
+        v = ctx.field_values[self.vel_field]
+        grad_v = ctx.field_gradients[self.vel_field]
+        k_val = ctx.field_values[self.k_field]
+        grad_k = ctx.field_gradients[self.k_field]
+        w_val = ctx.field_values[self.omega_field]
+        grad_w = ctx.field_gradients[self.omega_field]
+        d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+        rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+
+        Re = np.zeros((E, n_edof), dtype=np.float64)
+        Re_k, Re_w = self._sst_residual_blocks(
+            ctx, v, grad_v, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+        )
+        Re[:, n_v : n_v + N] = Re_k
+        Re[:, n_v + N :] = Re_w
+        if not compute_jacobian:
+            return None, Re
+
+        Ke = np.zeros((E, n_edof, n_edof), dtype=np.float64)
+
+        def _write_col(col_idx: int, rk_p, rw_p, rk_m, rw_m, eps_step: float) -> None:
+            inv_2e = 0.5 / eps_step
+            Ke[:, n_v : n_v + N, col_idx] = (rk_p - rk_m) * inv_2e
+            Ke[:, n_v + N :, col_idx] = (rw_p - rw_m) * inv_2e
+
+        eps_v = 1e-7 * max(float(np.max(np.abs(v))), 1.0)
+        for a in range(N):
+            na = ctx.N[:, a][None, :]
+            gna = ctx.grad_N[:, :, a, :]
+            for comp in range(d):
+                dv = np.zeros_like(v)
+                dv[..., comp] = na * eps_v
+                dgv = np.zeros_like(grad_v)
+                dgv[:, :, comp, :] = gna * eps_v
+                rkp, rwp = self._sst_residual_blocks(
+                    ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                )
+                rkm, rwm = self._sst_residual_blocks(
+                    ctx, v - dv, grad_v - dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                )
+                _write_col(a * d + comp, rkp, rwp, rkm, rwm, eps_v)
+
+        eps_k = 1e-7 * max(float(np.max(np.abs(k_val))), 1e-4)
+        eps_w = 1e-7 * max(float(np.max(np.abs(w_val))), 1.0)
+        for a in range(N):
+            dk = ctx.N[:, a][None, :] * eps_k
+            dgk = ctx.grad_N[:, :, a, :] * eps_k
+            rkp, rwp = self._sst_residual_blocks(
+                ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol
+            )
+            rkm, rwm = self._sst_residual_blocks(
+                ctx, v, grad_v, k_val - dk, grad_k - dgk, w_val, grad_w, d_w, rho, mu_mol
+            )
+            _write_col(n_v + a, rkp, rwp, rkm, rwm, eps_k)
+
+            dw = ctx.N[:, a][None, :] * eps_w
+            dgw = ctx.grad_N[:, :, a, :] * eps_w
+            rkp, rwp = self._sst_residual_blocks(
+                ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol
+            )
+            rkm, rwm = self._sst_residual_blocks(
+                ctx, v, grad_v, k_val, grad_k, w_val - dw, grad_w - dgw, d_w, rho, mu_mol
+            )
+            _write_col(n_v + N + a, rkp, rwp, rkm, rwm, eps_w)
+
+        return Ke, Re
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Consistent ``rho * N_a N_b`` mass matrix on ``(k, omega)`` (zero on ``v`` rows)."""
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_v = N * d
+        n_edof = n_v + 2 * N
+        rho, _ = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+        m_blk = np.einsum("eq,qa,qb,eq->eab", rho, ctx.N, ctx.N, ctx.jxw)
+        Me = np.zeros((E, n_edof, n_edof), dtype=np.float64)
+        Me[:, n_v : n_v + N, n_v : n_v + N] = m_blk
+        Me[:, n_v + N :, n_v + N :] = m_blk
+        return Me
+
+    def compute_element_system(
+        self, ctx: ElementEvalContext
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return ``(Ke, Re)`` for SST k-omega transport."""
+        Ke, Re = self._assemble_sst(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke, Re
+
+    def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return residual for SST k-omega transport."""
+        _, Re = self._assemble_sst(ctx, compute_jacobian=False)
+        return Re
+
+    def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Return Jacobian for SST k-omega transport."""
+        Ke, _ = self._assemble_sst(ctx, compute_jacobian=True)
+        assert Ke is not None
+        return Ke
+
+
+def evaluate_turbulence_eddy_viscosity(
+    model: str,
+    geometry: Geometry,
+    dof_manager,
+    solution: NDArray[np.float64],
+    rho: float = 1.0,
+    mu: float = 1e-4,
+    wall_distance: Optional[Union[NDArray[np.float64], WallDistanceSource]] = None,
+    vel_field: str = "v",
+    nu_tilde_field: str = "nu_tilde",
+    k_field: str = "k",
+    omega_field: str = "omega",
+) -> Dict[str, NDArray[np.float64]]:
+    """Evaluate nodal turbulent eddy viscosity ``mu_t`` and ``mu_t / mu`` ratio for ParaView export."""
+    rho_arr = np.full((1, geometry.n_nodes), float(rho), dtype=np.float64)
+    mu_arr = np.full((1, geometry.n_nodes), float(mu), dtype=np.float64)
+    tm = model.lower()
+    if tm == "spalart_allmaras":
+        nt = dof_manager.extract_field(solution, nu_tilde_field)[None, :]
+        mu_t, _ = _sa_eddy_viscosity(nt, rho_arr, mu_arr)
+        mu_t_n = mu_t[0]
+        return {"eddy_viscosity": mu_t_n, "viscosity_ratio": mu_t_n / max(float(mu), 1e-16)}
+
+    if tm == "k_omega_sst":
+        k_val = _smooth_pos(dof_manager.extract_field(solution, k_field), eps=1e-12)
+        w_val = _smooth_max(dof_manager.extract_field(solution, omega_field), 1e-3, eps=1e-4)
+        mu_t_n = float(rho) * k_val / w_val
+        # Approximate SST a1 limiter cleanly if wall_distance nodal values are given (or return k/omega ratio)
+        _ = vel_field, wall_distance
+        return {"eddy_viscosity": mu_t_n, "viscosity_ratio": mu_t_n / max(float(mu), 1e-16)}
+
+    raise ValueError(f"Unsupported RANS model {model!r}; expected 'spalart_allmaras' or 'k_omega_sst'.")

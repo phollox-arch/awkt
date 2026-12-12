@@ -22,6 +22,7 @@ from awkt.solvers.problem import (
     NewtonRaphsonSolver,
     TransientSolver,
 )
+from awkt.solvers.segregated import SegregatedCoupledSolver, SegregatedInfo
 
 __all__ = [
     "EigenSolver",
@@ -31,5 +32,7 @@ __all__ = [
     "NewtonRaphsonSolver",
     "PETScBackend",
     "SciPyBackend",
+    "SegregatedCoupledSolver",
+    "SegregatedInfo",
     "TransientSolver",
 ]

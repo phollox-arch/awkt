@@ -5,7 +5,7 @@ Hydrodynamic **Linear Stability Analysis (`EigenSolver.solve_stability`)** detec
 `(-J(u_0)) φ = λ M φ`
 
 - **`Re(λ_crit) < 0`**: perturbations decay back to the steady branch (linearly stable).
-- **`Re(λ_crit) > 0` with `Im(λ_crit) = 0`**: steady **pitchfork bifurcation** leading to a new stationary secondary flow (such as toroidal **Taylor–Couette** vortices).
+- **`Re(λ_crit) > 0` with `Im(λ_crit) = 0`**: steady **pitchfork bifurcation** leading to a new stationary secondary flow (such as toroidal [*Taylor 1923*](../references.md#taylor-1923) **Taylor–Couette** vortices).
 - **`Re(λ_crit) > 0` with `Im(λ_crit) ≠ 0`**: oscillatory **Hopf bifurcation** leading to periodic vortex shedding (`f = |Im(λ)| / (2π)`).
 
 Both examples check upfront for optional **`matplotlib`** (`pip install matplotlib` in your `.venv`) before starting the sweep, without making `matplotlib` a core package dependency of `awkt`. Each results directory also includes a generated **`NOTES.md`** file explaining every output file.

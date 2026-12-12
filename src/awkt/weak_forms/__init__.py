@@ -57,6 +57,16 @@ from awkt.weak_forms.tensor_transport import (
     create_tensor_transport_forms,
 )
 from awkt.weak_forms.thermal_flow import EnthalpyTransportForm, LowMachBoilingFlowForm
+from awkt.weak_forms.turbulence import (
+    KOmegaSSTForm,
+    LESNavierStokesForm,
+    RANSNavierStokesForm,
+    SpalartAllmarasForm,
+    TurbulentWallLawBCForm,
+    compute_wall_distance,
+    evaluate_turbulence_eddy_viscosity,
+    make_wall_distance_callable,
+)
 
 __all__ = [
     "ConvectionDiffusionForm",
@@ -68,6 +78,8 @@ __all__ = [
     "IncompressibleEulerForm",
     "IncompressibleNavierStokesForm",
     "JouleHeatingForm",
+    "KOmegaSSTForm",
+    "LESNavierStokesForm",
     "LinearElasticityForm",
     "LowMachBoilingFlowForm",
     "MRFEulerForm",
@@ -83,13 +95,16 @@ __all__ = [
     "NonNewtonianNavierStokesForm",
     "P1RadiationForm",
     "PipeStructuralForm",
+    "RANSNavierStokesForm",
     "RobinBCForm",
+    "SpalartAllmarasForm",
     "TensorBoundaryFluxForm",
     "TensorTransportVolumeForm",
     "TensorUpwindInterfaceForm",
     "ThermalRadiationBCForm",
     "ThermoElasticityForm",
     "TimoshenkoBeamForm",
+    "TurbulentWallLawBCForm",
     "Waveguide2DForm",
     "WeakForm",
     "compute_beam_stresses",
@@ -97,5 +112,8 @@ __all__ = [
     "compute_microwave_heating",
     "compute_shell_stress",
     "compute_stress_strain",
+    "compute_wall_distance",
     "create_tensor_transport_forms",
+    "evaluate_turbulence_eddy_viscosity",
+    "make_wall_distance_callable",
 ]

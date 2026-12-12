@@ -9,6 +9,7 @@
 3. [03 — Heat Transfer, Two-Phase Boiling (`CoolProp`) & Thermal Radiation](./03_thermal_boiling_and_radiation.md)
 4. [04 — Solid Mechanics, Hyperelasticity, Stress Recovery, Beams, Pipes & Shells](./04_solid_mechanics_and_structures.md)
 5. [05 — Electromagnetics, 3D H(curl) Coils & RF Microwaves](./05_electromagnetics_and_microwaves.md)
+6. [Global Literature References (DOIs, ISBNs & Sources)](./references.md)
 
 ## Worked Examples
 
@@ -20,6 +21,11 @@
   - [05 — Hydrodynamic Linear Stability Analysis (Cylinder Hopf & 3D Taylor–Couette)](./examples/05_linear_stability_examples.md)
   - [06 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./examples/06_solids_and_structures_examples.md)
   - [07 — Non-Newtonian Flows, Radiation, Magnetostatics & 3D Microwaves](./examples/07_non_newtonian_radiation_em_microwaves.md)
+  - [08 — Turbulence Modeling (3D WALE LES & High-Re RANS Backward-Facing Step)](./examples/08_turbulence_examples.md)
+
+## Script Templates
+
+- [Starter Script Templates (`templates/README.md`)](../templates/README.md) — ready-to-copy skeletons for linear static, steady nonlinear, transient, and 3D `PETScBackend` simulations.
 
 ---
 

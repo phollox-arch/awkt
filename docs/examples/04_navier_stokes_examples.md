@@ -31,7 +31,7 @@ All five Navier–Stokes examples below operate intentionally in the **low-Reyno
 python examples/lid_driven_cavity.py
 ```
 
-Converges in 5 Newton iterations and reports minimum centerline velocity `u_x(0.5, y) ≈ -0.2104 m/s` (Ghia et al. 1982 benchmark: `-0.2109`), writing `examples/results/lid_driven_cavity/lid_driven_cavity.vtu`.
+Converges in 5 Newton iterations and reports minimum centerline velocity `u_x(0.5, y) ≈ -0.2104 m/s` ([*Ghia, Ghia & Shin 1982*](../references.md#ghia-ghia-and-shin-1982) benchmark: `-0.2109`), writing `examples/results/lid_driven_cavity/lid_driven_cavity.vtu`.
 
 ---
 
@@ -51,7 +51,7 @@ Converges in 6 Newton iterations, estimates the downstream recirculation reattac
 
 ## 3. Steady Eccentric Cylinder Channel (`cylinder_flow_steady.py`)
 
-- **Domain**: `[0, 2.2] x [0, 0.41]` m channel with a circular cylinder (`D = 0.1` m) centered off-axis at `(0.30, 0.19)` m (centerline is `0.205` m), leaving a long `19D` downstream wake region. Meshed via the `gmsh` Python API (`2682` nodes, `5176` `tri3` elements) and loaded with `read_gmsh`.
+- **Domain**: `[0, 2.2] x [0, 0.41]` m channel inspired by the [*Schäfer & Turek 1996*](../references.md#schafer-and-turek-1996) cylinder benchmark, with a circular cylinder (`D = 0.1` m) centered off-axis at `(0.30, 0.19)` m (centerline is `0.205` m), leaving a long `19D` downstream wake region. Meshed via the `gmsh` Python API (`2682` nodes, `5176` `tri3` elements) and loaded with `read_gmsh`.
 - **Fluid**: `rho = 1.0 kg/m³`, `mu = 1e-3 Pa·s` with parabolic inlet `U_max = 0.3 m/s` (`U_mean = 0.2 m/s` → `Re_D = 20`).
 
 ```bash

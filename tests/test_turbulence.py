@@ -1,0 +1,271 @@
+# Copyright 2026 Felix Salazar
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for Phase A (LES), Phase B (wall distance & wall laws), and Phase C (SA, k-omega SST, Segregated)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from awkt import (
+    Assembler,
+    DOFManager,
+    DirichletBC,
+    Field,
+    KOmegaSSTForm,
+    LESNavierStokesForm,
+    MaterialDB,
+    NewtonRaphsonSolver,
+    RANSNavierStokesForm,
+    SegregatedCoupledSolver,
+    SpalartAllmarasForm,
+    TransientSolver,
+    TurbulentWallLawBCForm,
+    compute_wall_distance,
+    evaluate_turbulence_eddy_viscosity,
+    make_wall_distance_callable,
+)
+from tests.conftest import make_unit_cube_mesh, make_unit_square_mesh
+
+
+def _assert_jacobian_matches_fd(
+    asm: Assembler, u: np.ndarray, rtol: float = 1e-4, atol: float = 1e-5, eps: float = 1e-7
+) -> None:
+    """Verify assembled analytical/element Jacobian matches central FD of global residual."""
+    J_ana, _ = asm.assemble_system(u=u)
+    J_dense = J_ana.toarray()
+    n = asm.dof_manager.n_dofs
+    J_fd = np.zeros((n, n), dtype=np.float64)
+    for j in range(n):
+        du = np.zeros(n, dtype=np.float64)
+        du[j] = eps
+        rp = asm.assemble_residual(u=u + du)
+        rm = asm.assemble_residual(u=u - du)
+        J_fd[:, j] = (rp - rm) / (2.0 * eps)
+    np.testing.assert_allclose(J_dense, J_fd, rtol=rtol, atol=atol)
+
+
+def test_les_smagorinsky_jacobian_wale_and_vreman_couette() -> None:
+    """Phase A: verify Smagorinsky FD Jacobian, Vreman laminar-shear property, and 3D WALE transient."""
+    rng = np.random.default_rng(7)
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.2, mu=1e-3)
+    # PSPG derivative wrt dtau/dmu is negligible cleanly or test without PSPG first, then full stab
+    wf_smag = LESNavierStokesForm("v", "p", domains=("domain",), model="smagorinsky", stabilization=False)
+    mdb.assign("domain", wf_smag, "fluid")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    asm = Assembler(geom, dm, mdb, [wf_smag])
+    u = rng.standard_normal(dm.n_dofs)
+    _assert_jacobian_matches_fd(asm, u, rtol=1e-5, atol=1e-6)
+
+    # Vreman must return pure molecular viscosity mu on laminar planar Couette shear v = (y, 0)
+    geom_sh = make_unit_square_mesh(4, 4, cell_type="quad4")
+    wf_vr = LESNavierStokesForm("v", "p", domains=("domain",), model="vreman", mu=2.5e-3)
+    mdb.assign("domain", wf_vr, "fluid")
+    dm_sh = DOFManager(geom_sh, [Field("v", 2), Field("p", 1)])
+    asm_sh = Assembler(geom_sh, dm_sh, mdb, [wf_vr])
+
+    def v_couette(coords: np.ndarray, _t: float = 0.0) -> np.ndarray:
+        """Exact linear planar shear (y, 0)."""
+        return np.column_stack((coords[:, 1], np.zeros(coords.shape[0])))
+
+    bcs_sh = [
+        DirichletBC("v", boundaries=("left", "right", "bottom", "top"), value=v_couette),
+        DirichletBC("p", boundaries=("left",), value=0.0),
+    ]
+    u_sh = NewtonRaphsonSolver(asm_sh, rtol=1e-12, atol=1e-12, verbose=False).solve(bcs=bcs_sh)
+    np.testing.assert_allclose(dm_sh.extract_field(u_sh, "v"), v_couette(geom_sh.coords), atol=1e-9)
+
+    # 3D WALE LES transient decay step on unit cube
+    geom_3d = make_unit_cube_mesh(3, 3, 3, cell_type="hex8")
+    wf_wale = LESNavierStokesForm("v", "p", domains=("domain",), model="wale", mu=1e-4)
+    mdb.assign("domain", wf_wale, "fluid")
+    dm_3d = DOFManager(geom_3d, [Field("v", 3), Field("p", 1)])
+    asm_3d = Assembler(geom_3d, dm_3d, mdb, [wf_wale])
+    bcs_3d = [
+        DirichletBC("v", boundaries=("x0", "x1", "y0", "y1", "z0", "z1"), value=[0.0, 0.0, 0.0]),
+        DirichletBC("p", boundaries=("x0",), value=0.0),
+    ]
+    u0_3d = np.zeros(dm_3d.n_dofs)
+    # Interior perturbation decays smoothly under WALE + molecular viscosity
+    v0 = np.sin(np.pi * geom_3d.coords[:, 0]) * np.sin(np.pi * geom_3d.coords[:, 1]) * np.sin(np.pi * geom_3d.coords[:, 2])
+    dm_3d.insert_field(u0_3d, "v", np.column_stack((v0, -v0, np.zeros_like(v0))))
+    times, snaps = TransientSolver(asm_3d, theta=1.0, nonlinear=True, verbose=False).solve(
+        u0_3d, t_end=0.2, dt=0.1, bcs=bcs_3d
+    )
+    assert len(times) == 3
+    v_init = dm_3d.extract_field(snaps[0], "v")
+    v_final = dm_3d.extract_field(snaps[-1], "v")
+    assert np.linalg.norm(v_final) < np.linalg.norm(v_init)
+
+
+def test_wall_distance_and_reichardt_wall_law() -> None:
+    """Phase B: verify KD-tree wall distance and Reichardt wall-law BC Jacobian & slip."""
+    geom = make_unit_square_mesh(4, 4, cell_type="quad4")
+    d_nodes = compute_wall_distance(geom, wall_boundaries=("bottom",))
+    np.testing.assert_allclose(d_nodes, geom.coords[:, 1], atol=1e-12)
+
+    d_fn = make_wall_distance_callable(geom, wall_boundaries=("bottom", "top"), min_dist=1e-9)
+    d_qp = d_fn(geom.coords, 0.0)
+    expected = np.maximum(np.minimum(geom.coords[:, 1], 1.0 - geom.coords[:, 1]), 1e-9)
+    np.testing.assert_allclose(d_qp, expected, atol=1e-12)
+
+    # Check TurbulentWallLawBCForm Jacobian matches central FD
+    rng = np.random.default_rng(11)
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.0, mu=1e-4)
+    wf_flow = LESNavierStokesForm("v", "p", domains=("domain",), model="smagorinsky", mu=1e-4, stabilization=False)
+    wf_wall = TurbulentWallLawBCForm("v", domains=("bottom",), y_wall=1e-3, rho=1.0, mu=1e-4, normal_penalty=1e3)
+    mdb.assign("domain", wf_flow, "fluid")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    asm = Assembler(geom, dm, mdb, [wf_flow, wf_wall])
+    u = 0.5 + 0.1 * rng.standard_normal(dm.n_dofs)
+    _assert_jacobian_matches_fd(asm, u, rtol=1e-4, atol=1e-5, eps=1e-6)
+
+
+def test_rans_sa_and_komega_sst_jacobians() -> None:
+    """Phase C: verify coupled SA and k-omega SST Jacobians match central FD."""
+    rng = np.random.default_rng(29)
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    d_fn = make_wall_distance_callable(geom, wall_boundaries=("bottom", "top"), min_dist=1e-4)
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.0, mu=1e-3, wall_distance=d_fn)
+
+    # 1. Spalart-Allmaras coupled Jacobian
+    wf_flow_sa = RANSNavierStokesForm("v", "p", turb_model="spalart_allmaras", domains=("domain",))
+    wf_sa = SpalartAllmarasForm("v", "nu_tilde", domains=("domain",))
+    mdb.assign("domain", wf_flow_sa, "fluid")
+    mdb.assign("domain", wf_sa, "fluid")
+    dm_sa = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    asm_sa = Assembler(geom, dm_sa, mdb, [wf_flow_sa, wf_sa])
+
+    u_sa = 0.2 * rng.standard_normal(dm_sa.n_dofs)
+    u_sa[dm_sa.field_slices["nu_tilde"]] = 0.02 + 0.005 * rng.random(geom.n_nodes)
+    _assert_jacobian_matches_fd(asm_sa, u_sa, rtol=1e-4, atol=1e-5, eps=1e-6)
+
+    # 2. Menter k-omega SST coupled Jacobian
+    wf_flow_sst = RANSNavierStokesForm("v", "p", turb_model="k_omega_sst", domains=("domain",))
+    wf_sst = KOmegaSSTForm("v", "k", "omega", domains=("domain",))
+    mdb.assign("domain", wf_flow_sst, "fluid")
+    mdb.assign("domain", wf_sst, "fluid")
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("k", 1), Field("omega", 1)])
+    asm_sst = Assembler(geom, dm_sst, mdb, [wf_flow_sst, wf_sst])
+
+    u_sst = 0.2 * rng.standard_normal(dm_sst.n_dofs)
+    u_sst[dm_sst.field_slices["k"]] = 0.05 + 0.01 * rng.random(geom.n_nodes)
+    u_sst[dm_sst.field_slices["omega"]] = 20.0 + 2.0 * rng.random(geom.n_nodes)
+    _assert_jacobian_matches_fd(asm_sst, u_sst, rtol=1e-4, atol=1e-5, eps=1e-6)
+
+
+def test_segregated_turbulent_channel_sa_and_sst() -> None:
+    """Phase C: SegregatedCoupledSolver converges SA and k-omega SST turbulent channel flow."""
+    geom = make_unit_square_mesh(12, 8, cell_type="quad4")
+    geom.coords[:, 0] *= 4.0  # [0, 4] x [0, 1] channel
+    # Stretch wall-normal grid slightly near walls for resolved boundary layer
+    y = geom.coords[:, 1]
+    geom.coords[:, 1] = 0.5 * (1.0 - np.cos(np.pi * y))
+
+    d_fn = make_wall_distance_callable(geom, wall_boundaries=("bottom", "top"), min_dist=1e-5)
+    rho, mu = 1.0, 5e-5  # Re_H = 20,000 for U_mean = 1.0
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=rho, mu=mu, wall_distance=d_fn)
+
+    def v_inlet(coords: np.ndarray, _t: float = 0.0) -> np.ndarray:
+        """Blunt 1/7th-power turbulent inflow profile with U_mean ~ 1.0."""
+        yc = coords[:, 1]
+        d_wall = np.maximum(np.minimum(yc, 1.0 - yc), 0.0)
+        vx = 1.14 * np.power(2.0 * d_wall, 1.0 / 7.0)
+        return np.column_stack((vx, np.zeros_like(yc)))
+
+    # 1. Solve with Spalart-Allmaras via SegregatedCoupledSolver
+    wf_flow_sa = RANSNavierStokesForm("v", "p", turb_model="spalart_allmaras", domains=("domain",))
+    wf_sa = SpalartAllmarasForm("v", "nu_tilde", domains=("domain",))
+    mdb.assign("domain", wf_flow_sa, "fluid")
+    mdb.assign("domain", wf_sa, "fluid")
+    dm_sa = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    asm_sa = Assembler(geom, dm_sa, mdb, [wf_flow_sa, wf_sa])
+
+    nu_in = 3.0 * (mu / rho)
+    bcs_sa = [
+        DirichletBC("v", boundaries=("left",), value=v_inlet),
+        DirichletBC("v", boundaries=("bottom", "top"), value=[0.0, 0.0]),
+        DirichletBC("p", boundaries=("right",), value=0.0),
+        DirichletBC("nu_tilde", boundaries=("left",), value=nu_in),
+        DirichletBC("nu_tilde", boundaries=("bottom", "top"), value=0.0),
+    ]
+    u0_sa = np.zeros(dm_sa.n_dofs)
+    dm_sa.insert_field(u0_sa, "v", v_inlet(geom.coords))
+    u0_sa[dm_sa.field_slices["nu_tilde"]] = 2e-3
+
+    sol_sa = SegregatedCoupledSolver(
+        asm_sa,
+        field_groups=[("v", "p"), ("nu_tilde",)],
+        relaxations=[0.85, 0.85],
+        field_bounds={"nu_tilde": (0.0, None)},
+        max_iter=35,
+        rtol=1e-4,
+        atol=1e-7,
+        verbose=False,
+    ).solve(bcs=bcs_sa, u0=u0_sa)
+    sol_sa = NewtonRaphsonSolver(asm_sa, rtol=1e-10, max_iter=10, line_search=True, verbose=False).solve(
+        bcs=bcs_sa, u0=sol_sa
+    )
+
+    diag_sa = evaluate_turbulence_eddy_viscosity("spalart_allmaras", geom, dm_sa, sol_sa, rho=rho, mu=mu)
+    assert diag_sa["viscosity_ratio"].max() > 5.0
+
+    # 2. Solve with Menter k-omega SST via SegregatedCoupledSolver
+    wf_flow_sst = RANSNavierStokesForm("v", "p", turb_model="k_omega_sst", domains=("domain",))
+    wf_sst = KOmegaSSTForm("v", "k", "omega", domains=("domain",))
+    mdb.assign("domain", wf_flow_sst, "fluid")
+    mdb.assign("domain", wf_sst, "fluid")
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("k", 1), Field("omega", 1)])
+    asm_sst = Assembler(geom, dm_sst, mdb, [wf_flow_sst, wf_sst])
+
+    d1 = float(np.min(geom.coords[geom.coords[:, 1] > 1e-6, 1]))
+    k_in, omega_in = 5e-3, 10.0
+    omega_wall = 60.0 * (mu / rho) / (0.075 * d1 * d1)
+    bcs_sst = [
+        DirichletBC("v", boundaries=("left",), value=v_inlet),
+        DirichletBC("v", boundaries=("bottom", "top"), value=[0.0, 0.0]),
+        DirichletBC("p", boundaries=("right",), value=0.0),
+        DirichletBC("k", boundaries=("left",), value=k_in),
+        DirichletBC("k", boundaries=("bottom", "top"), value=0.0),
+        DirichletBC("omega", boundaries=("left",), value=omega_in),
+        DirichletBC("omega", boundaries=("bottom", "top"), value=omega_wall),
+    ]
+    u0_sst = np.zeros(dm_sst.n_dofs)
+    dm_sst.insert_field(u0_sst, "v", v_inlet(geom.coords))
+    u0_sst[dm_sst.field_slices["k"]] = k_in
+    u0_sst[dm_sst.field_slices["omega"]] = omega_in
+
+    sol_sst = SegregatedCoupledSolver(
+        asm_sst,
+        field_groups=[("v", "p"), ("k",), ("omega",)],
+        relaxations=[0.8, 0.7, 0.7],
+        pseudo_dts=[None, 0.2, 0.2],
+        field_bounds={"k": (1e-8, None), "omega": (1e-2, None)},
+        max_iter=70,
+        rtol=1e-4,
+        atol=1e-7,
+        verbose=False,
+    ).solve(bcs=bcs_sst, u0=u0_sst)
+    sol_sst = NewtonRaphsonSolver(asm_sst, rtol=1e-10, max_iter=15, line_search=True, verbose=False).solve(
+        bcs=bcs_sst, u0=sol_sst
+    )
+
+    diag_sst = evaluate_turbulence_eddy_viscosity("k_omega_sst", geom, dm_sst, sol_sst, rho=rho, mu=mu)
+    assert diag_sst["viscosity_ratio"].max() > 5.0

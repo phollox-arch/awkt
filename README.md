@@ -25,9 +25,9 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 
 - **Mesh & Geometry (`awkt.mesh`)**: 1D/2D/3D linear and quadratic Lagrange elements (`line2`/`line3`, `tri3`/`tri6`, `quad4`/`quad8`/`quad9`, `tet4`/`tet10`, `hex8`/`hex20`/`hex27`), extensible `ReferenceElement` and `QuadratureRule` abstractions (ready for spectral/GLL elements), and Gmsh physical tag support.
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), constant tensors, field-dependent properties (e.g. `k(T)`), and `CoolProp`-backed thermodynamic/transport properties.
-- **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady incompressible Euler (`IncompressibleEulerForm`), per-element (DG0) 2nd-order tensor transport (`TensorTransportVolumeForm`, `TensorUpwindInterfaceForm`, `TensorBoundaryFluxForm`), and mixed boundary conditions (`RobinBCForm`, `NeumannFluxForm`).
+- **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady/transient Navier–Stokes (`IncompressibleNavierStokesForm`), rotating-frame `MRFNavierStokesForm`, non-Newtonian rheology, turbulence modeling (`LESNavierStokesForm` Smagorinsky/WALE/Vreman, `RANSNavierStokesForm`, `SpalartAllmarasForm`, `KOmegaSSTForm`, `TurbulentWallLawBCForm`), per-element (DG0) 2nd-order tensor transport, structural beams/pipes/shells, radiation, electromagnetics, and mixed boundary conditions.
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
-- **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`) and `PETScBackend` (`petsc4py`) behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver`, `TransientSolver`, `SegregatedCoupledSolver`, `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`), and `PETScBackend` / `SLEPc` support behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
 
 ## Requirements & Platform Support
 
@@ -71,7 +71,7 @@ pytest
 
 *(On Linux/macOS you can alternatively run the bundled helper script: `chmod +x scripts/setup_venv.sh && ./scripts/setup_venv.sh`.)*
 
-See [`docs/README.md`](./docs/README.md) for the toolbox primer and [`docs/examples/README.md`](./docs/examples/README.md) for worked examples.
+See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples/README.md`](./docs/examples/README.md) for worked examples, and [`templates/README.md`](./templates/README.md) for copy-paste simulation starter scripts.
 
 ## Roadmap: features still to be included
 
@@ -79,7 +79,6 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer and [`docs/examp
 - Discontinuous Galerkin (DG) method for transport equations
 - Solution-driven adaptive mesh refinement (AMR) for shocks, steep gradients, error control, etc.
 - Dynamic remeshing for moving or deforming geometries
-- Turbulence modeling (RANS such as k-ω SST / Spalart–Allmaras, and LES)
 - IMEX / operator-splitting time integration (mixed implicit/explicit and fractional-step NS schemes)
 - General N-phase multiphase flows (volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & porous Darcy–Brinkman coupling)
 - Interface tracking & coupled poro-viscoelasticity (VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage)

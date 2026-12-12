@@ -16,7 +16,7 @@
 
 Problem setup
 -------------
-Domain (inspired by the Schaffer-Turek 2D cylinder benchmark):
+Domain (inspired by the Schäfer-Turek 1996 2D cylinder benchmark):
     - Channel: ``[0, 2.2] x [0, 0.41]`` m (height ``H = 0.41`` m, long downstream wake).
     - Circular cylinder: diameter ``D = 0.1`` m (``R = 0.05`` m) centered slightly
       off-axis at ``(x_c, y_c) = (0.30, 0.19)`` m (centerline is ``0.205`` m).
