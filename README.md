@@ -29,21 +29,47 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
 - **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `SciPyBackend` (`spsolve`, iterative Krylov, `eigsh`) and `PETScBackend` (`petsc4py`) behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
 
-## Requirements
+## Requirements & Platform Support
 
-- Python `>= 3.10`
-- Core dependencies: `numpy`, `scipy`, `numba`, `meshio`, `CoolProp`
-- Optional extras: `pytest` / `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` + `mpi4py` (`[petsc]`)
+- **Operating System**: Cross-platform — runs natively on **Windows**, **Linux**, and **macOS** anywhere Python `>= 3.10` can execute (core solver uses pure Python + standard wheels; optional `[petsc]` requires Linux/macOS or WSL2/conda on Windows).
+- **Core dependencies**: `numpy`, `scipy`, `numba`, `meshio`, `CoolProp`, `pytest`
+- **Optional extras**: `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` + `mpi4py` (`[petsc]`)
+- **Workflow & Recommended Editors**: AWKT is **command-line and script-driven** (simulations are written as `.py` scripts and launched from a terminal, with external GUIs such as Gmsh and ParaView used for meshing and visualization). Any Python editor with syntax highlighting works well:
+  - **VS Code** (recommended — combines syntax highlighting with a built-in terminal),
+  - **Spyder** (all-in-one scientific Python IDE with editor and console), or
+  - **Notepad++** (or any lightweight editor) paired with **Command Prompt / PowerShell / Terminal**.
 - **Visualization (external)**: Install **[ParaView](https://www.paraview.org/)** (recommended open-source viewer) to inspect exported `.vtu` / `.pvd` simulation results; `.vtu` files also open directly in **PyVista**, **VisIt**, or **ParaView Glance**.
 
 ## Quickstart
 
-```bash
-chmod +x scripts/setup_venv.sh
-./scripts/setup_venv.sh
-source .venv/bin/activate
+### 1. Get the code
+
+- **Using Git**:
+  ```bash
+  git clone https://github.com/phollox-arch/awkt.git
+  cd awkt
+  ```
+- **Without Git (ZIP download)**: Click **Code → Download ZIP** on GitHub, extract the archive (for example into `awkt-main`), and open a terminal inside the extracted folder.
+
+### 2. Create a virtual environment, install AWKT, and run tests
+
+**Windows (PowerShell or Command Prompt):**
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .
 pytest
 ```
+
+**Linux / macOS (standard Python venv):**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+pytest
+```
+
+*(On Linux/macOS you can alternatively run the bundled helper script: `chmod +x scripts/setup_venv.sh && ./scripts/setup_venv.sh`.)*
 
 See [`docs/README.md`](./docs/README.md) for the toolbox primer and [`docs/examples/README.md`](./docs/examples/README.md) for worked examples.
 

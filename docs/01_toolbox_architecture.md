@@ -2,6 +2,8 @@
 
 AWKT separates **geometry**, **field discretization**, **material properties**, **physics weak forms**, **global assembly**, and **linear/nonlinear/transient/modal solvers** into clean, composable building blocks.
 
+It is **multiplatform** (Windows, Linux, and macOS wherever Python `>= 3.10` is available) and **script/command-line oriented**: simulations are written as Python scripts in any syntax-highlighted editor (**VS Code**, **Spyder**, **Notepad++** + terminal, etc.) and run from the shell.
+
 ---
 
 ## 1. Geometry & Reference Elements (`awkt.mesh`)

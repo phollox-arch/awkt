@@ -15,11 +15,11 @@ dependencies = [
     "numba>=0.58",
     "meshio>=5.3",
     "CoolProp>=6.4",
+    "pytest>=7.4",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.4",
     "pytest-cov>=4.1",
 ]
 gmsh = [

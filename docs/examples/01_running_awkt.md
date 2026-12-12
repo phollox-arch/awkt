@@ -1,16 +1,25 @@
 # How to Run AWKT (From Gmsh to ParaView)
 
-Right now, **AWKT is a Python library** (similar to FEniCS), not a standalone CLI application with YAML/config files. To run a simulation, you write a `.py` script that loads your mesh, sets materials and physics, solves, and exports results for visualization—just like [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
+Right now, **AWKT is a Python library** (similar to FEniCS), not a standalone GUI or YAML/config CLI application. It is **cross-platform** (Windows, Linux, macOS) and **command-line oriented**: you write a `.py` simulation script using any syntax-highlighted editor (**VS Code** with its built-in terminal, **Spyder**, or **Notepad++** paired with Command Prompt / PowerShell / Terminal), execute it from the terminal, and inspect results externally—just like [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
 
 ---
 
-## Step 1: Make sure Python can find `awkt`
+## Step 1: Get AWKT and set up Python
 
-Once per environment, install AWKT in editable mode (or run `./scripts/setup_venv.sh`):
+Clone with Git (`git clone https://github.com/phollox-arch/awkt.git`) or download and extract the **ZIP archive** from GitHub, then open a terminal inside the repository folder and install AWKT in editable mode:
 
-```bash
-pip install -e .
-```
+- **Windows (PowerShell / Command Prompt)**:
+  ```powershell
+  python -m venv .venv
+  .venv\Scripts\activate
+  pip install -e .
+  ```
+- **Linux / macOS** (or run `./scripts/setup_venv.sh` after `chmod +x scripts/setup_venv.sh`):
+  ```bash
+  python3 -m venv .venv
+  source .venv/bin/activate
+  pip install -e .
+  ```
 
 ---
 
