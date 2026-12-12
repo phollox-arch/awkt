@@ -297,7 +297,8 @@ class DOFManager:
         if fld.location != "element":
             raise ValueError(f"extract_block_field only applies to 'element' fields, got '{fld.location}'.")
         table = self.elem_dofs[field_name][blk_idx]
-        out = np.full(table.shape, fill_inactive, dtype=np.float64)
+        out_dtype = np.result_type(global_vec.dtype, np.float64)
+        out = np.full(table.shape, fill_inactive, dtype=out_dtype)
         mask = table >= 0
         out[mask] = global_vec[table[mask]]
         if fld.n_components == 1:
@@ -317,7 +318,8 @@ class DOFManager:
         fld = self.fields[field_name]
         if fld.location == "nodal":
             table = self.node_dofs[field_name]
-            out = np.full((self.geometry.n_nodes, fld.n_components), fill_inactive, dtype=np.float64)
+            out_dtype = np.result_type(global_vec.dtype, np.float64)
+            out = np.full((self.geometry.n_nodes, fld.n_components), fill_inactive, dtype=out_dtype)
             mask = table >= 0
             out[mask] = global_vec[table[mask]]
             if fld.n_components == 1:

@@ -44,5 +44,19 @@ For viscoelastic constitutive modeling and general continuum tensor advection ac
 
 ---
 
+## 5. Hydrodynamic Linear Stability Analysis (`EigenSolver.solve_stability`)
+
+Steady Navier–Stokes solvers can remain converged along an unstable laminar branch past transition. Linearizing `M du/dt + R(u) = 0` around a converged steady base state `u_0` gives the non-symmetric DAE eigenproblem:
+
+`(-J(u_0)) φ = λ M φ`
+
+- **`EigenSolver(asm).solve_stability(u0, n_modes=..., bcs=..., sigmas=(0.0j, omega_est*1j))`**: Solves the non-symmetric complex generalized eigenproblem via SuperLU-preconditioned shift-invert Arnoldi (`scipy.sparse.linalg.eigs`) or dense QZ (`scipy.linalg.eig`), automatically handling singular pressure constraint rows in `M`, deduplicating across multiple shift targets `sigmas`, and returning modes sorted by descending real growth rate `Re(λ)`:
+  - `Re(λ_0) < 0`: perturbations decay (linearly stable).
+  - `Re(λ_0)` crossing `0 → +`: critical onset (`Re_c` / `Ta_c`), with `Im(λ_0) ≠ 0` identifying oscillatory Hopf modes (e.g., cylinder vortex shedding) and complex `φ` giving the spatial instability eigenmode.
+- **Note on Taylor–Couette vs. 2D planar Couette**: Classic Taylor vortices are toroidal `(r, z)` rolls that require **3D** `(r, θ, z)` (or axisymmetric `(r, z)` swirl) geometry rather than a flat 2D circular disk; in a 3D annular gap with a rotating inner wall (`DirichletBC` tangential velocity `ω × r` or steady `MRFNavierStokesForm`), `EigenSolver.solve_stability` detects the critical Taylor number `Ta_c` via a real eigenvalue crossing zero.
+- **Worked LSA Examples**: See [05 — Hydrodynamic Linear Stability Analysis](./examples/05_linear_stability_examples.md) (`cylinder_stability_hopf.py` and `taylor_couette_stability_3d.py`, with optional `matplotlib` bifurcation diagrams).
+
+---
+
 | [← Previous: 01 — Core Architecture](./01_toolbox_architecture.md) | [↑ Docs Index](./README.md) | [Next: 03 — Heat Transfer & Boiling →](./03_thermal_boiling_and_radiation.md) |
 | --- | --- | --- |

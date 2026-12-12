@@ -17,8 +17,9 @@
   - [02 — Coupled Thermo-Elastic Plate](./examples/02_example_thermoelastic_plate.md)
   - [03 — Heated 2D Pipe: Convection–Diffusion to CoolProp Boiling](./examples/03_heated_pipe_convection_and_boiling.md)
   - [04 — Steady & Transient Incompressible Navier–Stokes (including 6-Blade MRF Pump)](./examples/04_navier_stokes_examples.md)
-  - [05 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./examples/05_solids_and_structures_examples.md)
-  - [06 — Non-Newtonian Flows, Radiation, Magnetostatics & 3D Microwaves](./examples/06_non_newtonian_radiation_em_microwaves.md)
+  - [05 — Hydrodynamic Linear Stability Analysis (Cylinder Hopf & 3D Taylor–Couette)](./examples/05_linear_stability_examples.md)
+  - [06 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./examples/06_solids_and_structures_examples.md)
+  - [07 — Non-Newtonian Flows, Radiation, Magnetostatics & 3D Microwaves](./examples/07_non_newtonian_radiation_em_microwaves.md)
 
 ---
 

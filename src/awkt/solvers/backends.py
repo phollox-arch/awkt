@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Optional, Tuple
+from typing import Any, Optional, Tuple, Union
 import numpy as np
 import scipy.linalg as la
 import scipy.sparse as sp
@@ -40,13 +40,15 @@ class LinearBackend(ABC):
         K: sp.csr_matrix,
         M: sp.csr_matrix,
         n_modes: int = 6,
-        sigma: Optional[float] = 0.0,
-    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
+        sigma: Optional[Union[float, complex]] = 0.0,
+        symmetric: bool = True,
+    ) -> Tuple[NDArray[Any], NDArray[Any]]:
         """Solve generalized eigenproblem ``K phi = lambda M phi``.
 
         Returns:
-            ``(eigenvalues, eigenvectors)`` sorted in ascending order of
-            eigenvalues, with eigenvectors of shape ``(n_free_dofs, n_modes)``.
+            ``(eigenvalues, eigenvectors)`` with eigenvectors of shape
+            ``(n_free_dofs, n_modes)``. Returns real arrays when
+            ``symmetric=True`` and complex arrays when ``symmetric=False``.
         """
 
 
@@ -113,26 +115,73 @@ class SciPyBackend(LinearBackend):
         K: sp.csr_matrix,
         M: sp.csr_matrix,
         n_modes: int = 6,
-        sigma: Optional[float] = 0.0,
-    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Solve generalized symmetric eigenproblem ``K phi = lambda M phi`` via eigh/eigsh."""
+        sigma: Optional[Union[float, complex]] = 0.0,
+        symmetric: bool = True,
+    ) -> Tuple[NDArray[Any], NDArray[Any]]:
+        """Solve generalized eigenproblem ``K phi = lambda M phi`` (symmetric or non-symmetric)."""
         n = K.shape[0]
         if n == 0:
             raise ValueError("Cannot solve eigenproblem with 0 free DOFs.")
         k = min(int(n_modes), n)
 
-        # For small matrices or k >= n - 1, dense generalized symmetric solver is exact & safe
-        if n <= 128 or k >= n - 1:
-            evals, evecs = la.eigh(K.toarray(), M.toarray())
-            idx = np.argsort(np.real(evals))[:k]
-            return np.real(evals[idx]), np.real(evecs[:, idx])
+        if symmetric:
+            # For small matrices or k >= n - 1, dense generalized symmetric solver is exact & safe
+            if n <= 128 or k >= n - 1:
+                evals, evecs = la.eigh(K.toarray(), M.toarray())
+                idx = np.argsort(np.real(evals))[:k]
+                return np.real(evals[idx]), np.real(evecs[:, idx])
 
-        # Symmetrize numerically before eigsh
-        K_sym = 0.5 * (K + K.T)
-        M_sym = 0.5 * (M + M.T)
-        evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, sigma=sigma, which="LM")
-        idx = np.argsort(evals)
-        return np.asarray(evals[idx], dtype=np.float64), np.asarray(evecs[:, idx], dtype=np.float64)
+            # Symmetrize numerically before eigsh
+            K_sym = 0.5 * (K + K.T)
+            M_sym = 0.5 * (M + M.T)
+            sigma_r = float(np.real(sigma)) if sigma is not None else None
+            evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, sigma=sigma_r, which="LM")
+            idx = np.argsort(evals)
+            return np.asarray(evals[idx], dtype=np.float64), np.asarray(evecs[:, idx], dtype=np.float64)
+
+        # Non-symmetric (possibly DAE-singular M) eigenproblem via QZ / shift-invert Arnoldi
+        if n <= 256 or k >= n - 1:
+            evals, evecs = la.eig(K.toarray(), M.toarray())
+            evals = np.asarray(evals, dtype=np.complex128)
+            evecs = np.asarray(evecs, dtype=np.complex128)
+            finite_mask = np.isfinite(evals) & (np.abs(evals) < 1e12)
+            evals = evals[finite_mask]
+            evecs = evecs[:, finite_mask]
+            if evals.size == 0:
+                return np.empty(0, dtype=np.complex128), np.empty((n, 0), dtype=np.complex128)
+            order = (
+                np.argsort(np.abs(evals - complex(sigma)))
+                if sigma is not None
+                else np.argsort(np.real(evals))
+            )
+            sel = order[: min(k, evals.size)]
+            return evals[sel], evecs[:, sel]
+
+        if sigma is not None:
+            sig = complex(sigma)
+            if abs(sig.imag) < 1e-15:
+                shift_mat = (K - float(sig.real) * M).tocsc()
+                lu = spla.splu(shift_mat)
+                linop = spla.LinearOperator(
+                    (n, n), matvec=lambda x, lu=lu, M_op=M: lu.solve(M_op @ x), dtype=np.float64
+                )
+            else:
+                shift_mat = (K.astype(np.complex128) - sig * M.astype(np.complex128)).tocsc()
+                lu = spla.splu(shift_mat)
+                linop = spla.LinearOperator(
+                    (n, n), matvec=lambda x, lu=lu, M_op=M: lu.solve(M_op @ x), dtype=np.complex128
+                )
+            mu, evecs = spla.eigs(linop, k=k, which="LM")
+            valid = np.isfinite(mu) & (np.abs(mu) > 1e-14)
+            evals = sig + 1.0 / mu[valid]
+            evecs = np.asarray(evecs[:, valid], dtype=np.complex128)
+        else:
+            evals, evecs = spla.eigs(K, k=k, M=M, which="LM")
+            valid = np.isfinite(evals) & (np.abs(evals) < 1e12)
+            evals = np.asarray(evals[valid], dtype=np.complex128)
+            evecs = np.asarray(evecs[:, valid], dtype=np.complex128)
+
+        return np.asarray(evals, dtype=np.complex128), np.asarray(evecs, dtype=np.complex128)
 
 
 class PETScBackend(LinearBackend):
@@ -152,8 +201,8 @@ class PETScBackend(LinearBackend):
             from petsc4py import PETSc
         except ImportError as exc:
             raise ImportError(
-                "petsc4py is required for PETScBackend. Install petsc4py and mpi4py "
-                "(e.g., `pip install awkt[petsc]`)."
+                "petsc4py is required for PETScBackend. Install petsc4py "
+                "(e.g., `pip install -e .[petsc]`)."
             ) from exc
 
         self._PETSc = PETSc
@@ -210,15 +259,16 @@ class PETScBackend(LinearBackend):
         K: sp.csr_matrix,
         M: sp.csr_matrix,
         n_modes: int = 6,
-        sigma: Optional[float] = 0.0,
-    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Solve generalized Hermitian eigenproblem ``K phi = lambda M phi`` via SLEPc."""
+        sigma: Optional[Union[float, complex]] = 0.0,
+        symmetric: bool = True,
+    ) -> Tuple[NDArray[Any], NDArray[Any]]:
+        """Solve generalized eigenproblem ``K phi = lambda M phi`` via SLEPc (Hermitian or non-Hermitian)."""
         try:
             from slepc4py import SLEPc
         except ImportError as exc:
             raise ImportError(
                 "slepc4py is required for PETScBackend.solve_eigen. "
-                "Use SciPyBackend for eigenvalues or install slepc4py."
+                "Use SciPyBackend for eigenvalues or install slepc4py (`pip install -e .[slepc]`)."
             ) from exc
 
         K_mat = self.to_petsc_mat(K)
@@ -226,11 +276,12 @@ class PETScBackend(LinearBackend):
 
         eps = SLEPc.EPS().create(comm=self.comm)
         eps.setOperators(K_mat, M_mat)
-        eps.setProblemType(SLEPc.EPS.ProblemType.GHEP)
+        eps.setProblemType(SLEPc.EPS.ProblemType.GHEP if symmetric else SLEPc.EPS.ProblemType.GNHEP)
         eps.setDimensions(nev=n_modes)
         if sigma is not None:
+            is_complex_petsc = np.issubdtype(self._PETSc.ScalarType, np.complexfloating)
             eps.setWhichEigenpairs(SLEPc.EPS.Which.TARGET_MAGNITUDE)
-            eps.setTarget(float(sigma))
+            eps.setTarget(complex(sigma) if (not symmetric and is_complex_petsc) else float(np.real(sigma)))
             st = eps.getST()
             st.setType(SLEPc.ST.Type.SINVERT)
         else:
@@ -239,17 +290,24 @@ class PETScBackend(LinearBackend):
         eps.solve()
 
         n_conv = min(eps.getConverged(), n_modes)
-        evals = np.empty(n_conv, dtype=np.float64)
-        evecs = np.empty((K.shape[0], n_conv), dtype=np.float64)
+        out_dtype = np.float64 if symmetric else np.complex128
+        evals = np.empty(n_conv, dtype=out_dtype)
+        evecs = np.empty((K.shape[0], n_conv), dtype=out_dtype)
         vr = K_mat.createVecRight()
+        vi = K_mat.createVecRight()
         for i in range(n_conv):
-            val = eps.getEigenpair(i, vr)
-            evals[i] = float(np.real(val))
-            evecs[:, i] = np.real(vr.getArray(readonly=True))
+            val = eps.getEigenpair(i, vr, vi)
+            if symmetric:
+                evals[i] = float(np.real(val))
+                evecs[:, i] = np.real(vr.getArray(readonly=True))
+            else:
+                evals[i] = complex(val)
+                evecs[:, i] = vr.getArray(readonly=True) + 1j * vi.getArray(readonly=True)
 
         vr.destroy()
+        vi.destroy()
         eps.destroy()
         K_mat.destroy()
         M_mat.destroy()
-        idx = np.argsort(evals)
+        idx = np.argsort(np.real(evals))
         return evals[idx], evecs[:, idx]

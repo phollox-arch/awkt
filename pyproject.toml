@@ -27,7 +27,9 @@ gmsh = [
 ]
 petsc = [
     "petsc4py>=3.19",
-    "mpi4py>=3.1",
+]
+slepc = [
+    "slepc4py>=3.19",
 ]
 
 [tool.setuptools.packages.find]

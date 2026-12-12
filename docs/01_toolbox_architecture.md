@@ -57,7 +57,7 @@ Multiple `WeakForm` objects targeting the same field and domain are accumulated 
 - **`LinearStaticSolver`**: Direct/iterative solve of linear problems (`K u = f`).
 - **`NewtonRaphsonSolver`**: Full/modified Newton (`jacobian_rebuild_freq` with LU caching), backtracking line search, iteration residual logging (`verbose=True`/`False`), and external progress `callback(it, norm, u)`.
 - **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`), plus `callback`.
-- **`EigenSolver`**: Generalized symmetric/unsymmetric modal problems `K phi = lambda M phi` (structural modes, Laplacian eigenvalues, waveguide cutoff modes).
+- **`EigenSolver`**: Generalized symmetric and non-symmetric modal/stability solver (`K φ = λ M φ` and `solve_stability(u0, ...)` for linearized DAE stability `(-J(u_0)) φ = λ M φ` via complex shift-invert Arnoldi).
 - **Linear Backends**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with optional `"ilu"` or `"jacobi"` preconditioners) and optional `PETScBackend`.
 - **VTK / ParaView Output**: `write_vtu` exports nodal and cell data (auto-padding 2D coordinates to 3D VTK points) and `write_pvd` builds transient time-series collections. Requires an external viewer such as **[ParaView](https://www.paraview.org/)** (or **PyVista** / **VisIt**) installed on your system to inspect results visually.
 

@@ -27,13 +27,13 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), constant tensors, field-dependent properties (e.g. `k(T)`), and `CoolProp`-backed thermodynamic/transport properties.
 - **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady incompressible Euler (`IncompressibleEulerForm`), per-element (DG0) 2nd-order tensor transport (`TensorTransportVolumeForm`, `TensorUpwindInterfaceForm`, `TensorBoundaryFluxForm`), and mixed boundary conditions (`RobinBCForm`, `NeumannFluxForm`).
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
-- **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `SciPyBackend` (`spsolve`, iterative Krylov, `eigsh`) and `PETScBackend` (`petsc4py`) behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`) and `PETScBackend` (`petsc4py`) behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
 
 ## Requirements & Platform Support
 
-- **Operating System**: Cross-platform — runs natively on **Windows**, **Linux**, and **macOS** anywhere Python `>= 3.10` can execute (core solver uses pure Python + standard wheels; optional `[petsc]` requires Linux/macOS or WSL2/conda on Windows).
+- **Operating System**: Cross-platform — runs natively on **Windows**, **Linux**, and **macOS** anywhere Python `>= 3.10` can execute (core solver uses pure Python + standard wheels; optional `[petsc]` / `[slepc]` extras require Linux/macOS or WSL2/conda on Windows).
 - **Core dependencies**: `numpy`, `scipy`, `numba`, `meshio`, `CoolProp`, `pytest`
-- **Optional extras**: `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` + `mpi4py` (`[petsc]`)
+- **Optional extras**: `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` (`[petsc]`), `slepc4py` (`[slepc]`), and `matplotlib` (optional bifurcation diagrams in LSA examples)
 - **Workflow & Recommended Editors**: AWKT is **command-line and script-driven** (simulations are written as `.py` scripts and launched from a terminal, with external GUIs such as Gmsh and ParaView used for meshing and visualization). Any Python editor with syntax highlighting works well:
   - **VS Code** (recommended — combines syntax highlighting with a built-in terminal),
   - **Spyder** (all-in-one scientific Python IDE with editor and console), or

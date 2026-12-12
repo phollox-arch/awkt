@@ -137,5 +137,5 @@ Writes `straight_pipe.vtu` and `expansion_loop_pipe.vtu` to `examples/results/pi
 
 ---
 
-| [← Previous: 04 — Navier–Stokes Examples](./04_navier_stokes_examples.md) | [↑ Examples Index](./README.md) | [Next: 06 — Non-Newtonian, Radiation, EM & Microwaves →](./06_non_newtonian_radiation_em_microwaves.md) |
+| [← Previous: 05 — Linear Stability Analysis](./05_linear_stability_examples.md) | [↑ Examples Index](./README.md) | [Next: 07 — Non-Newtonian, Radiation, EM & Microwaves →](./07_non_newtonian_radiation_em_microwaves.md) |
 | --- | --- | --- |

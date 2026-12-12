@@ -39,5 +39,5 @@
 
 ---
 
-| [← Previous: 05 — Solids, Beams, Pipes & Shells](./05_solids_and_structures_examples.md) | [↑ Examples Index](./README.md) | [↑ Toolbox Docs](../README.md) |
+| [← Previous: 06 — Solids, Beams, Pipes & Shells](./06_solids_and_structures_examples.md) | [↑ Examples Index](./README.md) | [↑ Toolbox Docs](../README.md) |
 | --- | --- | --- |

@@ -20,11 +20,14 @@ import numpy as np
 
 from awkt import (
     Assembler,
+    ConvectionDiffusionForm,
     DOFManager,
     DiffusionForm,
     DirichletBC,
+    EigenSolver,
     Field,
     IncompressibleNavierStokesForm,
+    MRFNavierStokesForm,
     MaterialDB,
     NewtonRaphsonSolver,
     SciPyBackend,
@@ -261,3 +264,106 @@ def test_transient_navier_stokes_jacobian_and_channel_startup() -> None:
     assert len(times) == 11
     v_final = dm_ch.extract_field(snaps[-1], "v")
     np.testing.assert_allclose(v_final, v_couette(geom_ch.coords), atol=1e-7)
+
+
+def test_eigensolver_nonsymmetric_and_navier_stokes_stability() -> None:
+    """Verify non-symmetric shift-invert EigenSolver and Navier-Stokes DAE linear stability."""
+    # 1. Non-symmetric advection-diffusion operator (-k u_xx + v u_x + lambda u = 0)
+    k_diff, vx = 0.2, 2.0
+    geom_cd = make_unit_square_mesh(24, 4, cell_type="quad4")
+    mdb_cd = MaterialDB()
+    mdb_cd.define_material("adv", k=k_diff, v=[vx, 0.0], rho=1.0, cp=1.0, Q=0.0)
+    wf_cd = ConvectionDiffusionForm("u", domains=("domain",), supg=False)
+    mdb_cd.assign("domain", wf_cd, "adv")
+    dm_cd = DOFManager(geom_cd, [Field("u", 1)])
+    asm_cd = Assembler(geom_cd, dm_cd, mdb_cd, [wf_cd])
+    bcs_cd = [DirichletBC("u", boundaries=("left", "right"), value=0.0)]
+
+    # Sign=-1 solves (-J) phi = lambda M phi; analytical slowest decay rate is -(k*pi^2 + vx^2/(4*k))
+    evals_cd, modes_cd = EigenSolver(asm_cd).solve(n_modes=4, bcs=bcs_cd, sigma=-6.0, sign=-1.0)
+    lam1_exact = -(k_diff * (np.pi**2) + (vx**2) / (4.0 * k_diff))
+    idx_slow = int(np.argmax(np.real(evals_cd)))
+    assert abs(np.real(evals_cd[idx_slow]) - lam1_exact) < 0.08
+    assert np.iscomplexobj(evals_cd)
+    assert modes_cd.shape[0] == dm_cd.n_dofs
+
+    # 2. Incompressible Navier-Stokes DAE solve_stability (dense n<=256 AND sparse n>256)
+    for nx, ny in ((4, 3), (12, 8)):
+        geom_ns = make_unit_square_mesh(nx, ny, cell_type="quad4")
+        geom_ns.coords[:, 0] *= 2.0
+        mdb_ns = MaterialDB()
+        mdb_ns.define_material("fluid", rho=1.0, mu=0.1)
+        wf_ns = IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=True)
+        mdb_ns.assign("domain", wf_ns, "fluid")
+        dm_ns = DOFManager(geom_ns, [Field("v", 2), Field("p", 1)])
+        asm_ns = Assembler(geom_ns, dm_ns, mdb_ns, [wf_ns])
+
+        def v_poiseuille(coords: np.ndarray, _t: float = 0.0) -> np.ndarray:
+            """Parabolic channel inflow profile."""
+            y = coords[:, 1]
+            return np.column_stack((4.0 * y * (1.0 - y), np.zeros_like(y)))
+
+        bcs_ns = [
+            DirichletBC("v", boundaries=("left",), value=v_poiseuille),
+            DirichletBC("v", boundaries=("bottom", "top"), value=[0.0, 0.0]),
+            DirichletBC("p", boundaries=("right",), value=0.0),
+        ]
+        u0 = NewtonRaphsonSolver(asm_ns, rtol=1e-9, verbose=False).solve(bcs=bcs_ns)
+        evals_ns, modes_ns = EigenSolver(asm_ns).solve_stability(
+            u0, n_modes=4, bcs=bcs_ns, sigmas=(0.0j, 2.0j)
+        )
+        assert evals_ns.size >= 2
+        assert np.all(np.isfinite(evals_ns))
+        # Returned modes sorted by descending Re(lambda); low-Re channel flow is strictly stable
+        assert np.all(np.diff(np.real(evals_ns)) <= 1e-12)
+        assert np.real(evals_ns[0]) < 0.0
+        d_dofs, _, _ = dm_ns.collect_dirichlet(bcs_ns)
+        np.testing.assert_allclose(modes_ns[d_dofs, :], 0.0, atol=1e-15)
+
+
+def test_taylor_couette_3d_mrf_linear_stability_crossing() -> None:
+    """3D annulus MRF Taylor-Couette stability crosses Re(lambda) = 0 with toroidal vz component."""
+    from examples.taylor_couette_stability_3d import build_annulus_hex8
+
+    r_in, r_out = 0.05, 0.06
+    gap = r_out - r_in
+    rho, mu = 1.0, 1e-4
+    nu = mu / rho
+    geom = build_annulus_hex8(r_in=r_in, r_out=r_out, height=2.0 * gap, nr=6, nt=16, nz=8)
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=rho, mu=mu)
+    dm = DOFManager(geom, [Field("v", 3), Field("p", 1)])
+
+    growth_rates: list[float] = []
+    max_vz: list[float] = []
+    u0 = None
+    for ta in (1000.0, 3500.0):
+        omega = float(np.sqrt(ta) * nu / np.sqrt(r_in * gap**3))
+        wf = MRFNavierStokesForm(
+            "v",
+            "p",
+            domains=("fluid",),
+            angular_velocity=[0.0, 0.0, omega],
+            center=(0.0, 0.0, 0.0),
+            stabilization=True,
+            lsic_scale=0.1,
+        )
+        mdb.assign("fluid", wf, "fluid")
+        bcs = [
+            DirichletBC("v", boundaries=("inner_wall",), value=wf.frame_velocity),
+            DirichletBC("v", boundaries=("outer_wall",), value=[0.0, 0.0, 0.0]),
+            DirichletBC("v", boundaries=("caps",), value=0.0, components=(2,)),
+            DirichletBC("p", boundaries=("p_pin",), value=0.0),
+        ]
+        asm = Assembler(geom, dm, mdb, [wf])
+        u0 = NewtonRaphsonSolver(asm, rtol=1e-8, max_iter=25, line_search=True, verbose=False).solve(
+            bcs=bcs, u0=u0
+        )
+        evals, modes = EigenSolver(asm).solve_stability(u0, n_modes=4, bcs=bcs, sigmas=(0.0j,))
+        growth_rates.append(float(np.real(evals[0])))
+        v_mode = dm.extract_field(modes[:, 0], "v")
+        max_vz.append(float(np.max(np.abs(v_mode[:, 2]))))
+
+    assert growth_rates[0] < 0.0
+    assert growth_rates[1] > 0.0
+    assert max_vz[1] > 1e-3

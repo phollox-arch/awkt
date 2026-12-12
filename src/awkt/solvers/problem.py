@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
@@ -359,17 +359,35 @@ class EigenSolver:
         self,
         n_modes: int = 6,
         bcs: Sequence[DirichletBC] = (),
-        sigma: Optional[float] = 0.0,
+        sigma: Optional[Union[float, complex]] = 0.0,
         time: float = 0.0,
-    ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Assemble ``K`` and ``M``, restrict to free DOFs, and compute lowest modes.
+        u0: Optional[NDArray[np.float64]] = None,
+        symmetric: Optional[bool] = None,
+        sign: float = 1.0,
+    ) -> Tuple[NDArray[Any], NDArray[Any]]:
+        """Assemble ``sign * J(u0)`` and ``M(u0)``, restrict to free DOFs, and compute modes.
+
+        Args:
+            n_modes: Number of eigenmodes to compute.
+            bcs: Homogeneous Dirichlet boundary conditions defining constrained DOFs.
+            sigma: Shift-invert target (real or complex).
+            time: Evaluation time for time-dependent operators/BCs.
+            u0: Optional linearization base state (e.g. steady flow solution for linear
+                stability analysis). Defaults to ``None`` (linearized around zero).
+            symmetric: If ``True``, use symmetric real solvers (`eigh`/`eigsh`); if
+                ``False``, use non-symmetric complex shift-invert solvers (`eig`/`eigs`).
+                When ``None`` (default), auto-detects symmetry from ``K_ff``.
+            sign: Multiplier on the assembled Jacobian (`1.0` for modal `K phi = lambda M phi`,
+                `-1.0` for stability `(-J(u0)) phi = lambda M phi`).
 
         Returns:
-            ``(eigenvalues, modes)`` where ``modes`` has shape ``(n_dofs, n_modes)``
+            ``(eigenvalues, modes)`` where ``modes`` has shape ``(n_dofs, n_conv)``
             with zeros at Dirichlet DOFs.
         """
-        K = self.assembler.assemble_jacobian(u=None, time=time)
-        M = self.assembler.assemble_mass(u=None, time=time)
+        K = self.assembler.assemble_jacobian(u=u0, time=time)
+        if sign != 1.0:
+            K = sign * K
+        M = self.assembler.assemble_mass(u=u0, time=time)
         d_dofs, _d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=time)
         # Restrict both K and M to free DOFs so Dirichlet constraints do not introduce spurious lambda=1 modes
         if d_dofs.size > 0:
@@ -379,7 +397,82 @@ class EigenSolver:
             K_ff = K
             M_ff = M
 
-        evals, evecs_ff = self.backend.solve_eigen(K_ff, M_ff, n_modes=n_modes, sigma=sigma)
-        modes = np.zeros((self.assembler.dof_manager.n_dofs, evals.size), dtype=np.float64)
-        modes[free_dofs, :] = evecs_ff
+        if symmetric is None:
+            k_scale = float(np.max(np.abs(K_ff.data))) if K_ff.nnz > 0 else 1.0
+            diff = (K_ff - K_ff.T).tocsr()
+            diff.eliminate_zeros()
+            asym = float(np.max(np.abs(diff.data))) if diff.nnz > 0 else 0.0
+            is_sym = asym <= 1e-10 * max(k_scale, 1.0)
+        else:
+            is_sym = bool(symmetric)
+
+        evals, evecs_ff = self.backend.solve_eigen(
+            K_ff, M_ff, n_modes=n_modes, sigma=sigma, symmetric=is_sym
+        )
+        modes = np.zeros((self.assembler.dof_manager.n_dofs, evals.size), dtype=evecs_ff.dtype)
+        if evals.size > 0:
+            modes[free_dofs, :] = evecs_ff
         return evals, modes
+
+    def solve_stability(
+        self,
+        u0: NDArray[np.float64],
+        n_modes: int = 6,
+        bcs: Sequence[DirichletBC] = (),
+        sigma: Optional[Union[float, complex]] = 0.0,
+        sigmas: Optional[Sequence[Union[float, complex]]] = None,
+        time: float = 0.0,
+        max_abs_eig: float = 1e6,
+    ) -> Tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+        """Linear stability analysis around steady state ``u0``: ``(-J(u0)) phi = lambda M phi``.
+
+        Computes complex growth-rate eigenvalues ``lambda = Re(lambda) + i Im(lambda)``
+        of perturbations ``u(t) = u0 + eps * phi * exp(lambda * t)``:
+        - ``Re(lambda) < 0``: perturbations decay (linearly stable).
+        - ``Re(lambda) > 0``: perturbations grow (unstable; ``Im(lambda) != 0`` marks a Hopf bifurcation).
+
+        Supports scanning multiple complex shift targets ``sigmas`` (for example
+        ``(0.0j, omega_est * 1j)``) in a single Jacobian/mass assembly pass and returns
+        modes sorted by **descending real growth rate ``Re(lambda)``** so ``evals[0]``
+        is always the most critical eigenvalue.
+        """
+        shift_list: Sequence[Optional[Union[float, complex]]] = (
+            tuple(sigmas) if sigmas is not None else (sigma,)
+        )
+        K = -self.assembler.assemble_jacobian(u=u0, time=time)
+        M = self.assembler.assemble_mass(u=u0, time=time)
+        d_dofs, _d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=time)
+        if d_dofs.size > 0:
+            K_ff = K[free_dofs, :][:, free_dofs].tocsr()
+            M_ff = M[free_dofs, :][:, free_dofs].tocsr()
+        else:
+            K_ff = K
+            M_ff = M
+
+        collected_vals: List[complex] = []
+        collected_vecs: List[NDArray[np.complex128]] = []
+        for sig in shift_list:
+            evals, evecs_ff = self.backend.solve_eigen(
+                K_ff, M_ff, n_modes=n_modes, sigma=sig, symmetric=False
+            )
+            for j in range(evals.size):
+                val = complex(evals[j])
+                if not np.isfinite(val) or abs(val) >= max_abs_eig:
+                    continue
+                # Deduplicate closely spaced eigenvalues found across adjacent shifts
+                if any(abs(val - existing) < 1e-5 * max(1.0, abs(val)) for existing in collected_vals):
+                    continue
+                full_vec = np.zeros(self.assembler.dof_manager.n_dofs, dtype=np.complex128)
+                full_vec[free_dofs] = evecs_ff[:, j]
+                collected_vals.append(val)
+                collected_vecs.append(full_vec)
+
+        if not collected_vals:
+            return np.empty(0, dtype=np.complex128), np.empty(
+                (self.assembler.dof_manager.n_dofs, 0), dtype=np.complex128
+            )
+
+        vals_arr = np.asarray(collected_vals, dtype=np.complex128)
+        vecs_arr = np.column_stack(collected_vecs)
+        order = np.argsort(np.real(vals_arr))[::-1]
+        return vals_arr[order], vecs_arr[:, order]

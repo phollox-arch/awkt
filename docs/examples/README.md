@@ -6,8 +6,9 @@ Step-by-step problem guides covering all example scripts in [`examples/`](../../
 - [02 — Coupled Thermo-Elastic Plate (`thermoelastic_plate.py`)](./02_example_thermoelastic_plate.md)
 - [03 — Heated 2D Pipe: Single-Phase Convection–Diffusion to CoolProp Boiling](./03_heated_pipe_convection_and_boiling.md)
 - [04 — Steady & Transient Incompressible Navier–Stokes (including 6-Blade MRF Pump)](./04_navier_stokes_examples.md)
-- [05 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./05_solids_and_structures_examples.md)
-- [06 — Non-Newtonian Flows, Thermal Radiation, Magnetostatics & 3D Microwaves](./06_non_newtonian_radiation_em_microwaves.md)
+- [05 — Hydrodynamic Linear Stability Analysis (Cylinder Hopf & 3D Taylor–Couette)](./05_linear_stability_examples.md)
+- [06 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./06_solids_and_structures_examples.md)
+- [07 — Non-Newtonian Flows, Thermal Radiation, Magnetostatics & 3D Microwaves](./07_non_newtonian_radiation_em_microwaves.md)
 
 ---
 

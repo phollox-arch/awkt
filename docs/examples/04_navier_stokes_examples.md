@@ -89,5 +89,5 @@ Converges in 5 Newton iterations (`||R|| = 8.890e-15`), producing a positive pre
 
 ---
 
-| [← Previous: 03 — Heated 2D Pipe & CoolProp Boiling](./03_heated_pipe_convection_and_boiling.md) | [↑ Examples Index](./README.md) | [Next: 05 — Solids, Beams, Pipes & Shells →](./05_solids_and_structures_examples.md) |
+| [← Previous: 03 — Heated 2D Pipe & CoolProp Boiling](./03_heated_pipe_convection_and_boiling.md) | [↑ Examples Index](./README.md) | [Next: 05 — Linear Stability Analysis →](./05_linear_stability_examples.md) |
 | --- | --- | --- |
