@@ -218,6 +218,34 @@ class MaterialDB:
         )
         return self.add_material(mat)
 
+    def add_coolprop_boiling_material(
+        self,
+        fluid: str = "Water",
+        name: Optional[str] = None,
+        enthalpy_field: str = "h",
+        pres_field: Optional[str] = "p",
+        default_enthalpy: float = 1.0e5,
+        default_pressure: float = 101325.0,
+        pressure_offset: float = 0.0,
+        backend: Optional[str] = None,
+        enthalpy_smoothing: float = 0.0,
+    ) -> Material:
+        """Create and register a two-phase ``(H, P)`` CoolProp ``Material`` for boiling flows."""
+        from awkt.materials.coolprop import make_coolprop_boiling_material
+
+        mat = make_coolprop_boiling_material(
+            fluid=fluid,
+            name=name,
+            enthalpy_field=enthalpy_field,
+            pres_field=pres_field,
+            default_enthalpy=default_enthalpy,
+            default_pressure=default_pressure,
+            pressure_offset=pressure_offset,
+            backend=backend,
+            enthalpy_smoothing=enthalpy_smoothing,
+        )
+        return self.add_material(mat)
+
     def define_material(
         self,
         name: str,

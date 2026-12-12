@@ -17,7 +17,10 @@
 from awkt.materials.coolprop import (
     AWKT_TO_COOLPROP_PROP,
     coolprop_property,
+    evaluate_boiling_diagnostics,
+    make_coolprop_boiling_material,
     make_coolprop_material,
+    two_phase_coolprop_property,
 )
 from awkt.materials.material_db import Material, MaterialDB, PropertyCallable, PropertyValue
 from awkt.materials.presets import (
@@ -33,8 +36,11 @@ __all__ = [
     "PropertyCallable",
     "PropertyValue",
     "coolprop_property",
+    "evaluate_boiling_diagnostics",
     "get_standard_material",
     "list_standard_materials",
+    "make_coolprop_boiling_material",
     "make_coolprop_material",
     "register_standard_materials",
+    "two_phase_coolprop_property",
 ]

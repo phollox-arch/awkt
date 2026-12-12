@@ -177,6 +177,8 @@ class ConvectionDiffusionForm(WeakForm):
         field_name: str,
         domains: Sequence[TagIdentifier],
         name: str = "convection_diffusion",
+        supg: bool = False,
+        supg_scale: float = 1.0,
         quadrature_order: Optional[int] = None,
     ) -> None:
         """Initialize steady/transient convection-diffusion-reaction weak form."""
@@ -189,6 +191,8 @@ class ConvectionDiffusionForm(WeakForm):
             requires_material=True,
         )
         self.field_name = field_name
+        self.supg = bool(supg)
+        self.supg_scale = float(supg_scale)
 
     def _velocity(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Evaluate advection velocity vector from ``'v'`` or ``'velocity'``."""
@@ -234,8 +238,18 @@ class ConvectionDiffusionForm(WeakForm):
         flux = k[..., None] * grad_u if k.ndim == 2 else np.einsum("eqij,eqj->eqi", k, grad_u)
         adv = np.einsum("eqd,eqd->eq", vel, grad_u)
         r_diff = np.einsum("eqad,eqd,eq->ea", ctx.grad_N, flux, ctx.jxw)
-        r_adv_reac_src = np.einsum("qa,eq,eq->ea", ctx.N, adv + c * u - Q, ctx.jxw)
-        return r_diff + r_adv_reac_src
+        r_strong = adv + c * u - Q
+        r_adv_reac_src = np.einsum("qa,eq,eq->ea", ctx.N, r_strong, ctx.jxw)
+        Re = r_diff + r_adv_reac_src
+        if self.supg:
+            vol = np.sum(ctx.jxw, axis=1)
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+            k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
+            v_sq = np.sum(vel * vel, axis=-1)
+            tau = self.supg_scale / np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * k_iso / (h_e * h_e)) ** 2 + 1e-24)
+            v_dot_gNa = np.einsum("eqd,eqad->eqa", vel, ctx.grad_N)
+            Re += np.einsum("eq,eqa,eq,eq->ea", tau, v_dot_gNa, r_strong, ctx.jxw)
+        return Re
 
     def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Compute element tangent matrix (generally nonsymmetric due to advection)."""
@@ -253,6 +267,15 @@ class ConvectionDiffusionForm(WeakForm):
             Ke = np.einsum("eqij,eqai,eqbj,eq->eab", k, ctx.grad_N, ctx.grad_N, ctx.jxw)
         Ke += np.einsum("qa,eqd,eqbd,eq->eab", ctx.N, vel, ctx.grad_N, ctx.jxw)
         Ke += np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, c, ctx.jxw)
+        if self.supg:
+            vol = np.sum(ctx.jxw, axis=1)
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+            k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
+            v_sq = np.sum(vel * vel, axis=-1)
+            tau = self.supg_scale / np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * k_iso / (h_e * h_e)) ** 2 + 1e-24)
+            v_dot_gN = np.einsum("eqd,eqad->eqa", vel, ctx.grad_N)
+            Ke += np.einsum("eq,eqa,eqb,eq->eab", tau, v_dot_gN, v_dot_gN, ctx.jxw)
+            Ke += np.einsum("eq,eqa,eq,qb,eq->eab", tau, v_dot_gN, c, ctx.N, ctx.jxw)
         return Ke
 
     def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:

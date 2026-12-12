@@ -23,7 +23,15 @@ from awkt.dof import (
     tensor_to_flat,
 )
 from awkt.io import read_gmsh, write_pvd, write_vtu
-from awkt.materials import Material, MaterialDB
+from awkt.materials import (
+    Material,
+    MaterialDB,
+    coolprop_property,
+    evaluate_boiling_diagnostics,
+    make_coolprop_boiling_material,
+    make_coolprop_material,
+    two_phase_coolprop_property,
+)
 from awkt.mesh import ElementBlock, Geometry, get_quadrature, get_reference_element
 from awkt.solvers import (
     EigenSolver,
@@ -51,6 +59,7 @@ from awkt.weak_forms import (
     WeakForm,
     create_tensor_transport_forms,
 )
+from awkt.weak_forms.thermal_flow import EnthalpyTransportForm, LowMachBoilingFlowForm
 
 __version__ = "0.1.0"
 
@@ -63,6 +72,7 @@ __all__ = [
     "EigenSolver",
     "ElementBlock",
     "ElementEvalContext",
+    "EnthalpyTransportForm",
     "FacetEvalContext",
     "Field",
     "Geometry",
@@ -71,6 +81,7 @@ __all__ = [
     "LinearBackend",
     "LinearElasticityForm",
     "LinearStaticSolver",
+    "LowMachBoilingFlowForm",
     "Material",
     "MaterialDB",
     "NeumannFluxForm",
@@ -85,12 +96,17 @@ __all__ = [
     "TransientSolver",
     "WeakForm",
     "__version__",
+    "coolprop_property",
     "create_tensor_transport_forms",
+    "evaluate_boiling_diagnostics",
     "flat_to_tensor",
     "get_quadrature",
     "get_reference_element",
+    "make_coolprop_boiling_material",
+    "make_coolprop_material",
     "read_gmsh",
     "tensor_to_flat",
+    "two_phase_coolprop_property",
     "write_pvd",
     "write_vtu",
 ]

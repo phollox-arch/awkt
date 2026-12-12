@@ -26,15 +26,18 @@ from awkt.weak_forms.tensor_transport import (
     TensorUpwindInterfaceForm,
     create_tensor_transport_forms,
 )
+from awkt.weak_forms.thermal_flow import EnthalpyTransportForm, LowMachBoilingFlowForm
 
 __all__ = [
     "ConvectionDiffusionForm",
     "DiffusionForm",
     "ElementEvalContext",
+    "EnthalpyTransportForm",
     "FacetEvalContext",
     "IncompressibleEulerForm",
     "IncompressibleNavierStokesForm",
     "LinearElasticityForm",
+    "LowMachBoilingFlowForm",
     "NeumannFluxForm",
     "RobinBCForm",
     "TensorBoundaryFluxForm",
