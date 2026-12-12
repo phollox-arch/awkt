@@ -57,4 +57,9 @@ Multiple `WeakForm` objects targeting the same field and domain are accumulated 
 - **`TransientSolver`**: Implicit theta-method (`theta=1.0` Backward Euler, `theta=0.5` Crank–Nicolson) supporting linear and nonlinear residual/Jacobian forms (`dt`, `u_prev`), plus `callback`.
 - **`EigenSolver`**: Generalized symmetric/unsymmetric modal problems `K phi = lambda M phi` (structural modes, Laplacian eigenvalues, waveguide cutoff modes).
 - **Linear Backends**: `SciPyBackend` (`"spsolve"`, `"splu"`, `"gmres"`, `"cg"`, `"bicgstab"` with optional `"ilu"` or `"jacobi"` preconditioners) and optional `PETScBackend`.
-- **VTK / ParaView Output**: `write_vtu` exports nodal and cell data (auto-padding 2D coordinates to 3D VTK points) and `write_pvd` builds transient time-series collections.
+- **VTK / ParaView Output**: `write_vtu` exports nodal and cell data (auto-padding 2D coordinates to 3D VTK points) and `write_pvd` builds transient time-series collections. Requires an external viewer such as **[ParaView](https://www.paraview.org/)** (or **PyVista** / **VisIt**) installed on your system to inspect results visually.
+
+---
+
+| [↑ Toolbox Docs Index](./README.md) | [Next: 02 — Fluid Dynamics →](./02_fluid_dynamics.md) |
+| --- | --- |

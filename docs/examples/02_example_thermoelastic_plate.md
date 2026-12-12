@@ -47,3 +47,8 @@ python examples/thermoelastic_plate.py
   - **Cool spot (~329 K)**: located near the top-left of `left_steel`, where `u_inf = 300 K` convective cooling along `top` pulls the unheated steel below the `350 K` left boundary.
 - **Max displacement magnitude**: `~2.974e-02 m`
 - **Output file**: writes `examples/results/thermoelastic_plate/thermoelastic_plate.vtu` with point fields `displacement` and `temperature` (and `physical_tag` cell data) for inspection in ParaView.
+
+---
+
+| [← Previous: 01 — How to Run AWKT](./01_running_awkt.md) | [↑ Examples Index](./README.md) | [Next: 03 — Heated 2D Pipe & CoolProp Boiling →](./03_heated_pipe_convection_and_boiling.md) |
+| --- | --- | --- |

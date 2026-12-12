@@ -47,3 +47,8 @@ Both the `CoolProp` material helpers (`add_coolprop_material`, `add_coolprop_boi
   - Additive radiative heat source/sink `+κ (4 n² σ_SB T⁴ - G)` on `temp_field` (composes directly with `DiffusionForm`, `ConvectionDiffusionForm`, etc.).
   - Marshak wall BC (`-D_rad ∇G · n = [ε / (2(2 - ε))] (G - 4 n² σ_SB T⁴)`).
 - **Current scope**: Surface-to-ambient radiation and P1 participating media are supported; enclosure surface-to-surface view-factor radiosity (which requires ray-traced visibility and dense surface-coupling matrices) is out of scope for element-local sparse assembly.
+
+---
+
+| [← Previous: 02 — Fluid Dynamics](./02_fluid_dynamics.md) | [↑ Docs Index](./README.md) | [Next: 04 — Solid Mechanics & Structures →](./04_solid_mechanics_and_structures.md) |
+| --- | --- | --- |

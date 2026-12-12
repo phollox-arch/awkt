@@ -85,3 +85,8 @@ Open `result.vtu` in **ParaView** (or export transient snapshots using `write_pv
 ## Note on future config-driven workflows
 
 AWKT currently does not include a YAML parser or `awkt run case.yaml` CLI—everything is driven from Python scripts. If an OpenFOAM/MOOSE-style directory + config workflow is added later, it would simply wrap these same 6 steps.
+
+---
+
+| [← Examples Index](./README.md) | [↑ Toolbox Docs](../README.md) | [Next: 02 — Coupled Thermo-Elastic Plate →](./02_example_thermoelastic_plate.md) |
+| --- | --- | --- |

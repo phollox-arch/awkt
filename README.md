@@ -21,7 +21,7 @@
 As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T**oolkit, reflecting its accelerated flexible andindependent kernels, alongside a weak-form-driven multiphysics architecture.
 
 
-# Features
+## Features
 
 - **Mesh & Geometry (`awkt.mesh`)**: 1D/2D/3D linear and quadratic Lagrange elements (`line2`/`line3`, `tri3`/`tri6`, `quad4`/`quad8`/`quad9`, `tet4`/`tet10`, `hex8`/`hex20`/`hex27`), extensible `ReferenceElement` and `QuadratureRule` abstractions (ready for spectral/GLL elements), and Gmsh physical tag support.
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), constant tensors, field-dependent properties (e.g. `k(T)`), and `CoolProp`-backed thermodynamic/transport properties.
@@ -34,6 +34,7 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - Python `>= 3.10`
 - Core dependencies: `numpy`, `scipy`, `numba`, `meshio`, `CoolProp`
 - Optional extras: `pytest` / `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` + `mpi4py` (`[petsc]`)
+- **Visualization (external)**: Install **[ParaView](https://www.paraview.org/)** (recommended open-source viewer) to inspect exported `.vtu` / `.pvd` simulation results; `.vtu` files also open directly in **PyVista**, **VisIt**, or **ParaView Glance**.
 
 ## Quickstart
 
@@ -43,6 +44,8 @@ chmod +x scripts/setup_venv.sh
 source .venv/bin/activate
 pytest
 ```
+
+See [`docs/README.md`](./docs/README.md) for the toolbox primer and [`docs/examples/README.md`](./docs/examples/README.md) for worked examples.
 
 ## Roadmap: features still to be included
 

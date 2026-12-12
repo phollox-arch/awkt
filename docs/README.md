@@ -17,5 +17,14 @@
   - [02 — Coupled Thermo-Elastic Plate](./examples/02_example_thermoelastic_plate.md)
   - [03 — Heated 2D Pipe: Convection–Diffusion to CoolProp Boiling](./examples/03_heated_pipe_convection_and_boiling.md)
   - [04 — Steady & Transient Incompressible Navier–Stokes (including 6-Blade MRF Pump)](./examples/04_navier_stokes_examples.md)
-  - [05 — Solid Mechanics Stress Analysis, Structural Pipes & Shells](./examples/05_solids_and_structures_examples.md)
+  - [05 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./examples/05_solids_and_structures_examples.md)
   - [06 — Non-Newtonian Flows, Radiation, Magnetostatics & 3D Microwaves](./examples/06_non_newtonian_radiation_em_microwaves.md)
+
+---
+
+## Visualization & Postprocessing (ParaView)
+
+AWKT does not ship a built-in GUI viewer; scripts export field results to **VTK UnstructuredGrid (`.vtu`)** and **ParaView Data time-series (`.pvd`)** files via `write_vtu` and `write_pvd` (`awkt.io`):
+
+- **[ParaView](https://www.paraview.org/) (recommended, open-source)**: Must be installed separately on your workstation to interactively view meshes, scalar/vector/tensor fields, contours, streamlines, and transient `.pvd` animations (or export renders to `ParaView` from any `examples/results/<case>/` directory).
+- **Other OSS `.vtu` viewers**: **[PyVista](https://pyvista.org/)** (Python/Jupyter scripted plotting), **[VisIt](https://visit-dav.github.io/visit-website/)**, and **[ParaView Glance](https://kitware.github.io/paraview-glance/)** (browser-based viewer) all read AWKT's `.vtu` files natively with no format changes.

@@ -31,3 +31,8 @@ AWKT supports scalar-potential electrostatics, coupled Joule heating, 2D and 3D 
   - where `ε_eff'' = ε_r'' + σ_e / (ω ε_0)`.
 - **`MicrowavePortBCForm`**: First-order Silver–Müller / waveguide impedance port boundary condition on 3D `tri3` or 2D `line2` boundary faces, supporting both incident wave excitation (`e_inc_real`, `e_inc_imag`) and outgoing radiation absorption (`e_inc = 0`).
 - **`compute_microwave_heating(...)`**: Recovers nodal electric field amplitude `E_magnitude` and volumetric microwave dissipation `Q_microwave = 0.5 (ω ε_0 ε_r'' + σ_e) |E|²` [W/m³] for downstream thermal / boiling coupling.
+
+---
+
+| [← Previous: 04 — Solid Mechanics & Structures](./04_solid_mechanics_and_structures.md) | [↑ Docs Index](./README.md) | [Next: Worked Examples Index →](./examples/README.md) |
+| --- | --- | --- |

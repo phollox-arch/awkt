@@ -120,3 +120,8 @@ Pass `mode="verbose"` explicitly if you want zero table interpolation and full p
 2. Color by `phase` to inspect subcooled liquid (`0`), the two-phase boiling region (`1`), and dry vapor (`2`).
 3. Add **Contour** filters on `phase` or `quality` (`x = 0.01`, `0.5`, `0.99`) to trace the boiling incipience and dryout fronts along the heated walls.
 4. Color or warp/glyph by `velocity` alongside `density` to observe steam acceleration downstream of boiling in Model 3.
+
+---
+
+| [← Previous: 02 — Coupled Thermo-Elastic Plate](./02_example_thermoelastic_plate.md) | [↑ Examples Index](./README.md) | [Next: 04 — Navier–Stokes Examples →](./04_navier_stokes_examples.md) |
+| --- | --- | --- |

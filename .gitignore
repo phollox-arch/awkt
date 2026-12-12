@@ -40,6 +40,7 @@ examples/results/
 !tests/data/*.msh
 !examples/data/*.msh
 *.png
+!docs/**/*.png
 
 # IDE
 .vscode/

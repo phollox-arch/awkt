@@ -36,3 +36,8 @@
 - **Domain**: `0.086 x 0.043 x 0.18` m 3D `tet4` WR-340 rectangular waveguide (`air` + lossy dielectric `sample` with `eps_r = 3.2`, `eps_imag = 0.35`).
 - **Physics**: Allocates Nédélec edge fields `Field.edge("E_re")` and `Field.edge("E_im")`, solves `MicrowaveFrequencyForm` (`2.45 GHz`) with `TE10` excitation + absorbing `MicrowavePortBCForm` ports and PEC walls, extracts `Q_microwave` via `compute_microwave_heating`, and solves steady heat conduction (`DiffusionForm`).
 - **Output**: `Peak |E|: 1894.3 V/m`, `Peak Q_mw: 26.57 kW/m³`, `T ∈ [295.00, 297.31] K`, written to `examples/results/microwave_heating_3d/microwave_heating_3d.vtu`.
+
+---
+
+| [← Previous: 05 — Solids, Beams, Pipes & Shells](./05_solids_and_structures_examples.md) | [↑ Examples Index](./README.md) | [↑ Toolbox Docs](../README.md) |
+| --- | --- | --- |

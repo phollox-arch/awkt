@@ -41,3 +41,8 @@ For viscoelastic constitutive modeling and general continuum tensor advection ac
 
 - **`Field.tensor(name, dim, location="element", symmetric=...)`**: Allocates piecewise-constant DG0 tensor DOFs per volume element.
 - **`create_tensor_transport_forms(...)`** (`TensorTransportVolumeForm`, `TensorUpwindInterfaceForm`, `TensorBoundaryFluxForm`): Solves `c T + (v · ∇) T + (objective derivative terms) = S` using interior/inflow facet upwinding with **`"simple"`**, **`"upper_convected"`**, **`"lower_convected"`**, or **`"corotational"`** (Jaumann) frame-invariant objective rates coupled directly to a fluid velocity field `v`.
+
+---
+
+| [← Previous: 01 — Core Architecture](./01_toolbox_architecture.md) | [↑ Docs Index](./README.md) | [Next: 03 — Heat Transfer & Boiling →](./03_thermal_boiling_and_radiation.md) |
+| --- | --- | --- |

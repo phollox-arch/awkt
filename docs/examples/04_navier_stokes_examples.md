@@ -86,3 +86,8 @@ PYTHONPATH=.:src .venv/bin/python examples/pump_6blades_steady_mrf.py
 ```
 
 Converges in 5 Newton iterations (`||R|| = 8.890e-15`), producing a positive pressure rise (`Inlet mean p = -2.7284 Pa`, `Pump head dP = 2.7284 Pa`, `Max speed |v| = 2.8767 m/s`), and exports `velocity`, `pressure`, and `speed` to `examples/results/pump_6blades_steady_mrf/pump_6blades_steady_mrf.vtu`.
+
+---
+
+| [← Previous: 03 — Heated 2D Pipe & CoolProp Boiling](./03_heated_pipe_convection_and_boiling.md) | [↑ Examples Index](./README.md) | [Next: 05 — Solids, Beams, Pipes & Shells →](./05_solids_and_structures_examples.md) |
+| --- | --- | --- |

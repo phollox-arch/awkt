@@ -22,3 +22,8 @@ Using AWKT's embedded manifold kinematics (`compute_manifold_kinematics_numba` s
 - **`compute_beam_stresses(...)`**: L2-projects beam/pipe cross-section `axial_force`, `axial_stress`, `bending_moment`, `bending_stress`, `hoop_stress` (when using `PipeStructuralForm`), and combined `von_mises` stress onto nodes for ParaView export.
 - **`MindlinShellForm`**: 3D Mindlin–Reissner shell on 2D surface meshes embedded in 3D (`6` global DOFs/node: `[u_x, u_y, u_z, θ_x, θ_y, θ_z]`), combining plane-stress membrane stiffness, Kirchhoff/Mindlin bending, selective 1-point reduced transverse shear, weak in-plane drilling stabilization (`drilling_scale`), and normal `"pressure"` / `"surface_load"` support.
 - **`compute_shell_stress(...)`**: L2 lumped-mass projection recovering nodal `membrane_stress` and outer-fiber envelope `von_mises` stress across top and bottom shell surfaces (`z = +/- thickness / 2`).
+
+---
+
+| [← Previous: 03 — Heat Transfer & Boiling](./03_thermal_boiling_and_radiation.md) | [↑ Docs Index](./README.md) | [Next: 05 — Electromagnetics & Microwaves →](./05_electromagnetics_and_microwaves.md) |
+| --- | --- | --- |

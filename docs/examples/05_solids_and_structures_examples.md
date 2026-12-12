@@ -134,3 +134,8 @@ U-loop (W=5.0m, H=3.5m): axial=[-0.3, 0.0] MPa | max_bend=20.3 MPa | max_vm=58.6
 PYTHONPATH=.:src .venv/bin/python examples/pipe_thermal_expansion_loop.py
 ```
 Writes `straight_pipe.vtu` and `expansion_loop_pipe.vtu` to `examples/results/pipe_thermal_expansion_loop/`.
+
+---
+
+| [← Previous: 04 — Navier–Stokes Examples](./04_navier_stokes_examples.md) | [↑ Examples Index](./README.md) | [Next: 06 — Non-Newtonian, Radiation, EM & Microwaves →](./06_non_newtonian_radiation_em_microwaves.md) |
+| --- | --- | --- |
