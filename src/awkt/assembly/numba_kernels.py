@@ -83,16 +83,16 @@ def _compute_volume_kinematics_kernel(
             detJ = 0.0
             if dim == 1:
                 detJ = J[0, 0]
-                if detJ < min_det:
+                if np.isnan(detJ) or detJ < min_det:
                     min_det = detJ
-                if detJ <= 0.0:
+                if not np.isfinite(detJ) or detJ <= 0.0:
                     continue
                 invJ[0, 0] = 1.0 / detJ
             elif dim == 2:
                 detJ = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
-                if detJ < min_det:
+                if np.isnan(detJ) or detJ < min_det:
                     min_det = detJ
-                if detJ <= 0.0:
+                if not np.isfinite(detJ) or detJ <= 0.0:
                     continue
                 inv_det = 1.0 / detJ
                 invJ[0, 0] = J[1, 1] * inv_det
@@ -111,9 +111,9 @@ def _compute_volume_kinematics_kernel(
                 c21 = -(J[0, 0] * J[1, 2] - J[0, 2] * J[1, 0])
                 c22 = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
                 detJ = J[0, 0] * c00 + J[0, 1] * c01 + J[0, 2] * c02
-                if detJ < min_det:
+                if np.isnan(detJ) or detJ < min_det:
                     min_det = detJ
-                if detJ <= 0.0:
+                if not np.isfinite(detJ) or detJ <= 0.0:
                     continue
                 inv_det = 1.0 / detJ
                 # Transpose of cofactor matrix divided by detJ gives J^{-1}
@@ -157,7 +157,7 @@ def compute_volume_kinematics_numba(
         coords, conn, N_ref, dN_ref, quad_weights
     )
     if min_det_elem.size > 0:
-        bad = np.flatnonzero(min_det_elem <= 0.0)
+        bad = np.flatnonzero((~np.isfinite(min_det_elem)) | (min_det_elem <= 0.0))
         if bad.size > 0:
             first = int(bad[0])
             raise ValueError(
@@ -285,10 +285,10 @@ def _compute_manifold_kinematics_kernel(
                 for i in range(spatial_dim):
                     norm_sq += J[i, 0] * J[i, 0]
                 norm = np.sqrt(norm_sq)
-                if norm < e_min:
+                if np.isnan(norm) or norm < e_min:
                     e_min = norm
                 jxw[e, q] = norm * quad_weights[q]
-                if norm <= 0.0:
+                if not np.isfinite(norm) or norm <= 0.0:
                     continue
                 inv_l = 1.0 / norm
                 for i in range(spatial_dim):
@@ -317,10 +317,10 @@ def _compute_manifold_kinematics_kernel(
                 cy = J[2, 0] * J[0, 1] - J[0, 0] * J[2, 1]
                 cz = J[0, 0] * J[1, 1] - J[1, 0] * J[0, 1]
                 area = np.sqrt(cx * cx + cy * cy + cz * cz)
-                if area < e_min:
+                if np.isnan(area) or area < e_min:
                     e_min = area
                 jxw[e, q] = area * quad_weights[q]
-                if area <= 0.0:
+                if not np.isfinite(area) or area <= 0.0:
                     continue
                 nx, ny, nz = cx / area, cy / area, cz / area
                 normals[e, q, 0], normals[e, q, 1], normals[e, q, 2] = nx, ny, nz
@@ -379,7 +379,7 @@ def compute_manifold_kinematics_numba(
         coords, conn, N_ref, dN_ref, quad_weights
     )
     if min_measure.size > 0:
-        bad = np.flatnonzero(min_measure <= 0.0)
+        bad = np.flatnonzero((~np.isfinite(min_measure)) | (min_measure <= 0.0))
         if bad.size > 0:
             first = int(bad[0])
             raise ValueError(

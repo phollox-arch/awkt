@@ -689,3 +689,66 @@ def test_architecture_contracts_transient_filtering_and_manifold_degeneracy() ->
     wf_sh = MindlinShellForm("u", domains=("shell",), E=1e9, nu=0.3, thickness=0.01)
     with pytest.raises(ValueError, match="Degenerate manifold element"):
         Assembler(geom_bad_shell, DOFManager(geom_bad_shell, [Field("u", 6, manifold_dim=2)]), mdb, [wf_sh])
+
+
+def test_nan_coords_linear_time_capacity_small_per_elem_and_active_row_mask() -> None:
+    """Verify NaN coordinate rejection, linear time-dependent capacity, small per-elem callable, and row masking."""
+    from awkt import Material, RANSNavierStokesForm
+
+    # 1. NaN mesh coordinate must fail check_quality() and Assembler
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    coords_nan = geom.coords.copy()
+    coords_nan[0, 0] = np.nan
+    geom_nan = Geometry(coords=coords_nan, blocks=geom.blocks, physical_names=dict(geom.physical_names))
+    rep_nan = geom_nan.check_quality()
+    assert rep_nan.is_valid is False
+    assert rep_nan.n_inverted >= 1
+    assert np.isnan(rep_nan.min_det_j)
+    with pytest.raises(ValueError, match="Mesh quality check failed"):
+        geom_nan.check_quality(raise_on_inverted=True)
+
+    mdb_nan = MaterialDB()
+    mdb_nan.define_material("s", k=1.0, Q=0.0)
+    wf_nan = DiffusionForm("T", domains=("domain",))
+    mdb_nan.assign("domain", wf_nan, "s")
+    with pytest.raises(ValueError, match="Degenerate or inverted volume element"):
+        Assembler(geom_nan, DOFManager(geom_nan, [Field("T", 1)]), mdb_nan, [wf_nan])
+
+    # 2. Linear transient solve refreshes time-dependent cp(time) = 1 + time at each step
+    mdb_t = MaterialDB()
+    mdb_t.define_material("var_t", k=0.0, Q=10.0, rho=1.0, cp=lambda time: 1.0 + time)
+    wf_t = DiffusionForm("T", domains=("domain",))
+    mdb_t.assign("domain", wf_t, "var_t")
+    dm_t = DOFManager(geom, [Field("T", 1)])
+    asm_t = Assembler(geom, dm_t, mdb_t, [wf_t])
+    _, snaps = TransientSolver(asm_t, nonlinear=False, theta=1.0, verbose=False).solve(
+        np.zeros(dm_t.n_dofs), t_end=0.2, dt=0.1
+    )
+    # Backward Euler: step 1 (t=0.1, cp=1.1): +1/1.1; step 2 (t=0.2, cp=1.2): +1/1.2 -> 1.742424...
+    expected_T = 1.0 / 1.1 + 1.0 / 1.2
+    np.testing.assert_allclose(snaps[-1], expected_T, rtol=1e-10)
+
+    # 3. Small per-element callable (n_elem=2) broadcasts to (2, n_qp) instead of (2, n_qp, 2)
+    mat_pe = Material("pe", {"k": lambda coords: np.array([2.0, 3.0])})
+    k_pe = mat_pe.evaluate("k", n_elem=2, n_qp=4, coords=np.zeros((2, 4, 2)))
+    assert k_pe.shape == (2, 4)
+    np.testing.assert_allclose(k_pe[0], 2.0)
+    np.testing.assert_allclose(k_pe[1], 3.0)
+
+    # 4. active_fields=("v",) restricts rows strictly to velocity even inside coupled (v, p) form
+    mdb_r = MaterialDB()
+    mdb_r.define_material("fl", rho=1.0, mu=0.1, wall_distance=0.1)
+    wf_r = RANSNavierStokesForm("v", "p", turb_model="spalart_allmaras", domains=("domain",))
+    mdb_r.assign("domain", wf_r, "fl")
+    dm_r = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    asm_r = Assembler(geom, dm_r, mdb_r, [wf_r])
+    u_r = np.linspace(0.1, 0.5, dm_r.n_dofs)
+    J_full, R_full = asm_r.assemble_system(u=u_r)
+    J_v, R_v = asm_r.assemble_system(u=u_r, active_fields=("v",))
+
+    v_sl = dm_r.field_slices["v"]
+    p_sl = dm_r.field_slices["p"]
+    np.testing.assert_allclose(R_v[v_sl], R_full[v_sl], atol=1e-14)
+    np.testing.assert_allclose(R_v[p_sl], 0.0, atol=1e-14)
+    np.testing.assert_allclose(J_v[v_sl, :].toarray(), J_full[v_sl, :].toarray(), atol=1e-14)
+    np.testing.assert_allclose(J_v[p_sl, :].toarray(), 0.0, atol=1e-14)

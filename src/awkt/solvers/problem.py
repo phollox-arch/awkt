@@ -381,9 +381,9 @@ class TransientSolver:
         if d0.size > 0:
             u_curr[d0] = v0
 
-        # Evaluate initial mass matrix at (u_curr, t0) rather than u=0; reassemble per step if field-dependent
+        # Evaluate initial mass matrix at (u_curr, t0); reassemble per step for time- or state-dependent rho/cp
         M = self.assembler.assemble_mass(u=u_curr, time=t0)
-        mass_is_state_dependent = self.nonlinear and any(
+        mass_is_dynamic = any(
             batch.material.is_field_dependent("rho") or batch.material.is_field_dependent("cp")
             for batch in self.assembler._batches
         )
@@ -403,7 +403,7 @@ class TransientSolver:
         for step_idx in range(1, n_steps + 1):
             t_old = t0 + (step_idx - 1) * actual_dt
             t_new = t0 + step_idx * actual_dt
-            if mass_is_state_dependent:
+            if mass_is_dynamic:
                 M = self.assembler.assemble_mass(u=u_curr, time=t_new)
 
             R_old = self.assembler.assemble_residual(u=u_curr, time=t_old) if theta < 1.0 else None

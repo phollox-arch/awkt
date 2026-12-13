@@ -206,6 +206,7 @@ class Geometry:
         n_checked = 0
         min_det = float("inf")
         max_det = float("-inf")
+        has_nonfinite = False
         bad: List[Tuple[int, int]] = []
 
         for blk_idx, blk in enumerate(self.blocks):
@@ -225,15 +226,23 @@ class Geometry:
                 det_j = np.where(det_g > 0.0, np.sqrt(np.maximum(det_g, 0.0)), det_g)
 
             n_checked += blk.n_elements
-            min_det = min(min_det, float(np.min(det_j)))
-            max_det = max(max_det, float(np.max(det_j)))
-            bad_eids = np.flatnonzero(np.any(det_j <= 0.0, axis=1))
+            finite_mask = np.isfinite(det_j)
+            if not np.all(finite_mask):
+                has_nonfinite = True
+            if np.any(finite_mask):
+                min_det = min(min_det, float(np.min(det_j[finite_mask])))
+                max_det = max(max_det, float(np.max(det_j[finite_mask])))
+            bad_eids = np.flatnonzero(np.any((~finite_mask) | (det_j <= 0.0), axis=1))
             for eid in bad_eids:
                 bad.append((blk_idx, int(eid)))
 
         if n_checked == 0:
             min_det = 0.0
             max_det = 0.0
+        elif has_nonfinite:
+            min_det = float("nan")
+            if max_det == float("-inf"):
+                max_det = float("nan")
 
         report = MeshQualityReport(
             n_volume_elements=n_checked,

@@ -637,6 +637,22 @@ class Assembler:
         row_fields = getattr(wf, "row_fields", wf.fields)
         return any(fn in active_set for fn in row_fields)
 
+    def _active_row_mask(self, active_set: set[str]) -> NDArray[np.bool_]:
+        """Return boolean mask of length ``n_dofs`` that is True on rows belonging to ``active_set``."""
+        mask = np.zeros(self.dof_manager.n_dofs, dtype=bool)
+        for fname in active_set:
+            if fname in self.dof_manager.field_slices:
+                mask[self.dof_manager.field_slices[fname]] = True
+        return mask
+
+    def _mask_csr_rows(self, data: NDArray[np.float64], active_row_mask: NDArray[np.bool_]) -> None:
+        """Zero out CSR entries whose row index is inactive."""
+        if data.size == 0:
+            return
+        row_counts = np.diff(self.pattern.indptr)
+        row_ids = np.repeat(np.arange(self.pattern.n_dofs, dtype=np.int64), row_counts)
+        data[~active_row_mask[row_ids]] = 0.0
+
     def assemble_residual(
         self,
         u: Optional[NDArray[np.float64]] = None,
@@ -647,10 +663,13 @@ class Assembler:
     ) -> NDArray[np.float64]:
         """Assemble global residual vector ``R(u)`` (optionally restricted to ``active_fields`` rows)."""
         active_set = set(active_fields) if active_fields is not None else None
+        needs_row_mask = False
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
             if not self._batch_matches_active(batch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(batch.weak_form, "row_fields", batch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Re = np.ascontiguousarray(batch.weak_form.compute_element_residual(ctx), dtype=np.float64)
             scatter_colored_vector_numba(
@@ -659,11 +678,15 @@ class Assembler:
         for fbatch in self._facet_batches:
             if not self._batch_matches_active(fbatch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(fbatch.weak_form, "row_fields", fbatch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Re = np.ascontiguousarray(fbatch.weak_form.compute_element_residual(fctx), dtype=np.float64)
             scatter_colored_vector_numba(
                 R, Re, fbatch.elem_dofs, fbatch.color_offsets, fbatch.color_elems
             )
+        if needs_row_mask and active_set is not None:
+            R[~self._active_row_mask(active_set)] = 0.0
         return R
 
     def assemble_jacobian(
@@ -674,12 +697,15 @@ class Assembler:
         dt: Optional[float] = None,
         active_fields: Optional[Sequence[str]] = None,
     ) -> sp.csr_matrix:
-        """Assemble global tangent/stiffness matrix ``J(u)`` in CSR format."""
+        """Assemble global tangent/stiffness matrix ``J(u)`` in CSR format (optionally restricted to ``active_fields`` rows)."""
         active_set = set(active_fields) if active_fields is not None else None
+        needs_row_mask = False
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         for batch in self._batches:
             if not self._batch_matches_active(batch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(batch.weak_form, "row_fields", batch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
             scatter_colored_matrix_numba(
@@ -688,11 +714,15 @@ class Assembler:
         for fbatch in self._facet_batches:
             if not self._batch_matches_active(fbatch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(fbatch.weak_form, "row_fields", fbatch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Ke = np.ascontiguousarray(fbatch.weak_form.compute_element_jacobian(fctx), dtype=np.float64)
             scatter_colored_matrix_numba(
                 data, Ke, fbatch.elem_to_csr, fbatch.color_offsets, fbatch.color_elems
             )
+        if needs_row_mask and active_set is not None:
+            self._mask_csr_rows(data, self._active_row_mask(active_set))
         return self.pattern.make_csr_matrix(data)
 
     def assemble_system(
@@ -703,13 +733,16 @@ class Assembler:
         dt: Optional[float] = None,
         active_fields: Optional[Sequence[str]] = None,
     ) -> Tuple[sp.csr_matrix, NDArray[np.float64]]:
-        """Simultaneously assemble ``(J(u), R(u))`` in one parallel pass."""
+        """Simultaneously assemble ``(J(u), R(u))`` in one parallel pass (optionally restricted to ``active_fields`` rows)."""
         active_set = set(active_fields) if active_fields is not None else None
+        needs_row_mask = False
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
             if not self._batch_matches_active(batch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(batch.weak_form, "row_fields", batch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke, Re = batch.weak_form.compute_element_system(ctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
@@ -727,6 +760,8 @@ class Assembler:
         for fbatch in self._facet_batches:
             if not self._batch_matches_active(fbatch.weak_form, active_set):
                 continue
+            if active_set is not None and not set(getattr(fbatch.weak_form, "row_fields", fbatch.weak_form.fields)).issubset(active_set):
+                needs_row_mask = True
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Ke, Re = fbatch.weak_form.compute_element_system(fctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
@@ -741,6 +776,10 @@ class Assembler:
                 fbatch.color_offsets,
                 fbatch.color_elems,
             )
+        if needs_row_mask and active_set is not None:
+            row_mask = self._active_row_mask(active_set)
+            R[~row_mask] = 0.0
+            self._mask_csr_rows(data, row_mask)
         return self.pattern.make_csr_matrix(data), R
 
     def assemble_mass(
