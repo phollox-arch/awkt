@@ -195,6 +195,10 @@ Reissner, E. (1945). *The Effect of Transverse Shear Deformation on the Bending 
 Mindlin, R. D. (1951). *Influence of Rotatory Inertia and Shear on Flexural Motions of Isotropic, Elastic Plates*. Journal of Applied Mechanics, 18(1), 31–38.
 - **DOI**: [10.1115/1.4010217](https://doi.org/10.1115/1.4010217)
 
+### Bathe and Dvorkin (1985)
+Bathe, K.-J., & Dvorkin, E. N. (1985). *A four-node plate bending element based on Mindlin/Reissner plate theory and a mixed interpolation*. International Journal for Numerical Methods in Engineering, 21(2), 367–383.
+- **DOI**: [10.1002/nme.1620210213](https://doi.org/10.1002/nme.1620210213)
+
 ### Belytschko, Liu, and Moran (2000)
 Belytschko, T., Liu, W. K., & Moran, B. (2000). *Nonlinear Finite Elements for Continua and Structures*. John Wiley & Sons (1st ed. ISBN `978-0-471-98774-1`; 2nd ed. 2014 with K. Elkhodary).
 - **ISBN**: `978-0-471-98774-1`

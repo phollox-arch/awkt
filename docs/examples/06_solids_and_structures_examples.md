@@ -3,12 +3,16 @@
 1. [`bracket_stress_analysis.py`](../../examples/bracket_stress_analysis.py) — 2D plane-stress plate bending with Cauchy, principal, and von Mises stress recovery (`compute_stress_strain`).
 2. [`beam_pipe_shell_structures.py`](../../examples/beam_pipe_shell_structures.py) — 3D pressurized circular pipe (`PipeStructuralForm`) and 3D aluminum plate (`MindlinShellForm`).
 3. [`dome_crane_lift_shell.py`](../../examples/dome_crane_lift_shell.py) — hemispherical S235 steel roof dome lifted by 3 vs. 5 crane anchors (`MindlinShellForm` + `compute_shell_stress`).
+4. [`planar_truss_beam.py`](../../examples/planar_truss_beam.py) — 6-bay planar Pratt steel bridge truss (`TimoshenkoBeamForm` + `compute_beam_stresses`).
+5. [`pipe_thermal_expansion_loop.py`](../../examples/pipe_thermal_expansion_loop.py) — pressurized DN150 carbon-steel pipe under blocked thermal expansion vs. U-loop stress relief (`PipeStructuralForm`).
 
 ---
 
 ## 1. 2D Steel Cantilever Stress Analysis (`bracket_stress_analysis.py`)
 
-**Engineering Background**: Cantilever brackets and lugs transfer transverse shear loads into heavy bending stresses at the clamped root. Evaluating this problem with quadratic `quad9` plane-stress elements ([*Hughes, 2000*](../references.md#hughes-2000)) verifies both bending deflection against Timoshenko beam theory and consistent `L²`-projected Cauchy, principal, and von Mises stress recovery (`compute_stress_strain`).
+**Engineering Background**: Cantilever brackets and lugs transfer transverse shear loads into heavy bending stresses at the clamped root. Evaluating this problem with quadratic `quad9` plane-stress elements ([*Hughes, 2000*](../references.md#hughes-2000); [*Belytschko, Liu, & Moran, 2000*](../references.md#belytschko-liu-and-moran-2000)) verifies both bending deflection against Timoshenko beam theory and consistent `L²`-projected Cauchy, principal, and von Mises stress recovery (`compute_stress_strain`).
+
+![2D steel cantilever bracket schematic](../../assets/bracket_cantilever_schematic.svg)
 
 - **Domain & Mesh**: `[0, 1.0] x [0, 0.2]` m quadratic `quad9` plate (`20 x 6` elements) clamped at `clamped` (`x = 0`) with downward shear traction `[0, -2.0e6]` Pa at `tip` (`x = 1.0`).
 - **Physics & Recovery**: `LinearElasticityForm("u", domains=("steel_plate",), plane_stress=True)` with `MaterialDB.with_defaults(["steel"])` followed by `compute_stress_strain(...)` to recover L2-projected nodal `strain`, `stress`, `von_mises`, and `principal_stresses`.
@@ -26,7 +30,9 @@ Observed output:
 
 ## 2. 3D Pressurized Pipe & 3D Mindlin Shell (`beam_pipe_shell_structures.py`)
 
-**Engineering Background**: Slender industrial pipelines and thin structural plates have aspect ratios that make 3D solid meshing prohibitively expensive. Reduced-dimensional manifold elements—1D 6-DOF Timoshenko beams ([*Timoshenko, 1921*](../references.md#timoshenko-1921); [*Cowper, 1966*](../references.md#cowper-1966)) and 2D 6-DOF Mindlin–Reissner shells ([*Reissner, 1945*](../references.md#reissner-1945); [*Mindlin, 1951*](../references.md#mindlin-1951))—capture bending, transverse shear, torsion, and internal-pressure hoop stresses directly on 1D/2D meshes embedded in 3D space.
+**Engineering Background**: Slender industrial pipelines and thin structural plates have aspect ratios that make 3D solid meshing prohibitively expensive. Reduced-dimensional manifold elements—1D 6-DOF Timoshenko beams ([*Timoshenko, 1921*](../references.md#timoshenko-1921); [*Cowper, 1966*](../references.md#cowper-1966)) and 2D 6-DOF Mindlin–Reissner shells ([*Reissner, 1945*](../references.md#reissner-1945); [*Mindlin, 1951*](../references.md#mindlin-1951); [*Bathe & Dvorkin, 1985*](../references.md#bathe-and-dvorkin-1985))—capture bending, transverse shear, torsion, and internal-pressure hoop stresses directly on 1D/2D meshes embedded in 3D space.
+
+![3D pressurized steel pipe and 3D MITC4 aluminum shell plate schematics](../../assets/beam_pipe_shell_schematic.svg)
 
 Runs two structural manifold simulations on reduced-dimensional geometries (`manifold_dim = 1` and `manifold_dim = 2` embedded in 3D):
 
@@ -74,7 +80,9 @@ Writes `dome_rim_3.vtu`, `dome_rim_5.vtu`, `dome_ring_3.vtu`, and `dome_ring_5.v
 
 ## 4. 2D Planar Pratt Truss (`planar_truss_beam.py`)
 
-**Engineering Background**: The Pratt truss—patented in 1844 for bridge spans—arranges diagonal web members sloping downward toward midspan so that gravity deck loads place the longer diagonals in pure tension (avoiding buckling) while shorter vertical posts and the top chord carry compression. Modeling the truss with continuous welded 2D `TimoshenkoBeamForm` elements (`[u_x, u_y, θ_z]`) captures both primary truss axial forces and secondary joint-bending moments from the distributed deck load.
+**Engineering Background**: The Pratt truss—patented in 1844 for bridge spans—arranges diagonal web members sloping downward toward midspan so that gravity deck loads place the longer diagonals in pure tension (avoiding buckling) while shorter vertical posts and the top chord carry compression. Modeling the truss with continuous welded 2D `TimoshenkoBeamForm` elements (`[u_x, u_y, θ_z]`, [*Timoshenko, 1921*](../references.md#timoshenko-1921)) captures both primary truss axial forces and secondary joint-bending moments from the distributed deck load.
+
+![6-bay planar Pratt bridge truss schematic](../../assets/planar_truss_schematic.svg)
 
 ### Problem Setup
 - **Geometry**: 6-bay planar Pratt bridge truss (`L = 12.0` m total span, `2.0` m bays, height `H = 2.0` m), discretized into 89 nodes with 4 `line2` elements per member so bending moment distributions along loaded chords are clearly resolved.

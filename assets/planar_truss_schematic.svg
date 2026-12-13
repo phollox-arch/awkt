@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 240" width="740" height="240" font-family="system-ui, -apple-system, sans-serif">
+  <rect width="740" height="240" fill="#ffffff" fill-opacity="0.75" rx="6"/>
+  <style>
+    .title { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+    .label { font-size: 10.5px; fill: #334155; }
+    .dim { font-size: 10px; fill: #475569; }
+    .comp { stroke: #dc2626; stroke-width: 2.6; fill: none; }
+    .tens { stroke: #0284c7; stroke-width: 2.6; fill: none; }
+    .post { stroke: #64748b; stroke-width: 2; fill: none; }
+  </style>
+
+  <text x="370" y="22" text-anchor="middle" class="title">6-Bay Planar Pratt Bridge Truss (L = 12.0 m, H = 2.0 m, 2D Timoshenko Beams)</text>
+
+  <!-- 6 bays: x = 70 + k*100 (k=0..6 -> 70..670), top y=65, bottom y=165 (H=100px = 2.0 m) -->
+  <!-- Top chord (compression): bays 1..5 (x=170..570) + end inclined portals (70,165)-(170,65) and (570,65)-(670,165) -->
+  <polyline points="70,165 170,65 570,65 670,165" class="comp"/>
+
+  <!-- Bottom chord (tension): x=70..670 -->
+  <line x1="70" y1="165" x2="670" y2="165" class="tens"/>
+
+  <!-- Vertical posts at x=170, 270, 370, 470, 570 -->
+  <g class="post">
+    <line x1="170" y1="65" x2="170" y2="165"/>
+    <line x1="270" y1="65" x2="270" y2="165"/>
+    <line x1="370" y1="65" x2="370" y2="165"/>
+    <line x1="470" y1="65" x2="470" y2="165"/>
+    <line x1="570" y1="65" x2="570" y2="165"/>
+  </g>
+
+  <!-- Inward-sloping Pratt diagonals (tension): (170,65)-(270,165), (270,65)-(370,165), (470,65)-(370,165), (570,65)-(470,165) -->
+  <g class="tens" stroke-width="2">
+    <line x1="170" y1="65" x2="270" y2="165"/>
+    <line x1="270" y1="65" x2="370" y2="165"/>
+    <line x1="470" y1="65" x2="370" y2="165"/>
+    <line x1="570" y1="65" x2="470" y2="165"/>
+  </g>
+
+  <!-- Joint dots -->
+  <g fill="#1e293b">
+    <circle cx="70" cy="165" r="3.5"/><circle cx="170" cy="165" r="3.5"/><circle cx="270" cy="165" r="3.5"/>
+    <circle cx="370" cy="165" r="3.5"/><circle cx="470" cy="165" r="3.5"/><circle cx="570" cy="165" r="3.5"/><circle cx="670" cy="165" r="3.5"/>
+    <circle cx="170" cy="65" r="3.5"/><circle cx="270" cy="65" r="3.5"/><circle cx="370" cy="65" r="3.5"/><circle cx="470" cy="65" r="3.5"/><circle cx="570" cy="65" r="3.5"/>
+  </g>
+
+  <!-- Left pin support -->
+  <polygon points="70,168 58,186 82,186" fill="#cbd5e1" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="70" y="200" text-anchor="middle" class="dim" font-weight="600">Pin (u_x=u_y=0)</text>
+
+  <!-- Right roller support -->
+  <polygon points="670,168 658,182 682,182" fill="#cbd5e1" stroke="#1e293b" stroke-width="1.5"/>
+  <circle cx="663" cy="186" r="3" fill="#475569"/>
+  <circle cx="677" cy="186" r="3" fill="#475569"/>
+  <text x="670" y="200" text-anchor="middle" class="dim" font-weight="600">Roller (u_y=0)</text>
+
+  <!-- Uniform downward deck load arrows along bottom chord -->
+  <g stroke="#d97706" stroke-width="1.3">
+    <line x1="120" y1="142" x2="120" y2="161"/><polygon points="120,163 117,157 123,157" fill="#d97706"/>
+    <line x1="220" y1="142" x2="220" y2="161"/><polygon points="220,163 217,157 223,157" fill="#d97706"/>
+    <line x1="320" y1="142" x2="320" y2="161"/><polygon points="320,163 317,157 323,157" fill="#d97706"/>
+    <line x1="420" y1="142" x2="420" y2="161"/><polygon points="420,163 417,157 423,157" fill="#d97706"/>
+    <line x1="520" y1="142" x2="520" y2="161"/><polygon points="520,163 517,157 523,157" fill="#d97706"/>
+    <line x1="620" y1="142" x2="620" y2="161"/><polygon points="620,163 617,157 623,157" fill="#d97706"/>
+  </g>
+  <text x="370" y="183" text-anchor="middle" class="dim" fill="#b45309">Deck load q_y = −25 kN/m (300 kN total)</text>
+
+  <!-- Legend / summary -->
+  <text x="370" y="54" text-anchor="middle" class="dim" fill="#dc2626">Top chord &amp; end posts: Compression (−228.5 kN)</text>
+  <text x="370" y="222" text-anchor="middle" class="dim">Red: compression  |  Blue: tension (+203.7 kN, diagonals &amp; bottom chord)  |  Midspan sag = 12.17 mm, max σ_vm = 165.8 MPa</text>
+</svg>
