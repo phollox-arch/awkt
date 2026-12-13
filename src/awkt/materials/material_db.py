@@ -64,7 +64,7 @@ def _call_property_fn(
         kwargs["t"] = time
         return fn(**kwargs)
 
-    for pname in params:
+    for pname, param in params.items():
         if pname == "fields":
             kwargs[pname] = fields or {}
         elif pname == "coords":
@@ -73,6 +73,8 @@ def _call_property_fn(
             kwargs[pname] = time
         elif fields and pname in fields:
             kwargs[pname] = fields[pname]
+        elif param.default is not inspect.Parameter.empty:
+            continue
         else:
             raise KeyError(
                 f"Material property callable parameter '{pname}' could not be matched to "
@@ -134,7 +136,9 @@ class Material:
             return np.full((n_elem, n_qp), float(arr), dtype=np.float64)
         if arr.shape[:2] == (n_elem, n_qp):
             return arr
-        if arr.ndim == 1 and arr.shape[0] == n_elem:
+        # Only treat a 1D array of length n_elem as per-element scalars if produced by a callable
+        # with length > 3; static 1D arrays (e.g. [1, 0] or [0, -9.81, 0]) are always vector properties.
+        if callable(raw) and arr.ndim == 1 and arr.shape[0] == n_elem and arr.shape[0] > 3:
             return np.broadcast_to(arr[:, None], (n_elem, n_qp)).copy()
         # Constant vector or tensor property (e.g. conductivity tensor (d, d) or vector (d,))
         target_shape = (n_elem, n_qp) + arr.shape

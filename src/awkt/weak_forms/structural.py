@@ -58,6 +58,7 @@ class TimoshenkoBeamForm(WeakForm):
         kappa_s: float = 5.0 / 6.0,
         E: Optional[float] = None,
         nu: Optional[float] = None,
+        ref_vec: Optional[Sequence[float]] = None,
         name: str = "timoshenko_beam",
         quadrature_order: Optional[int] = None,
     ) -> None:
@@ -79,6 +80,28 @@ class TimoshenkoBeamForm(WeakForm):
         self.kappa_s = float(kappa_s)
         self.E = float(E) if E is not None else None
         self.nu = float(nu) if nu is not None else None
+        if ref_vec is not None:
+            rv = np.asarray(ref_vec, dtype=np.float64).ravel()
+            if rv.size != 3 or float(np.linalg.norm(rv)) <= 1e-14:
+                raise ValueError("TimoshenkoBeamForm ref_vec must be a nonzero 3D vector.")
+            self.ref_vec: Optional[NDArray[np.float64]] = rv / float(np.linalg.norm(rv))
+        else:
+            self.ref_vec = None
+
+    def _resolve_3d_frame(
+        self, t_vec: NDArray[np.float64], n_vec: NDArray[np.float64]
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Build right-handed orthonormal 3D beam frame ``(e1, e2, e3)`` honoring optional ``ref_vec``."""
+        e1 = t_vec
+        if self.ref_vec is None:
+            e2 = n_vec
+        else:
+            rv = self.ref_vec[None, None, :]
+            proj = rv - np.einsum("eqi,eqi->eq", rv, e1)[..., None] * e1
+            pnorm = np.linalg.norm(proj, axis=-1, keepdims=True)
+            e2 = np.where(pnorm > 1e-8, proj / np.maximum(pnorm, 1e-30), n_vec)
+        e3 = np.cross(e1, e2)
+        return e1, e2, e3
 
     def _eval_beam_params(
         self, ctx: ElementEvalContext
@@ -138,7 +161,7 @@ class TimoshenkoBeamForm(WeakForm):
 
     def _build_local_B(
         self, ctx: ElementEvalContext
-    ) -> Tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], int]:
+    ) -> Tuple[NDArray[np.float64], NDArray[np.float64], int]:
         """Build full-integration ``B_ab`` (axial/bending/torsion) and reduced 1-pt ``B_s`` (shear)."""
         if ctx.grad_N is None or ctx.tangents is None or ctx.normals is None:
             raise ValueError("TimoshenkoBeamForm requires 1D manifold kinematics (grad_N, tangents, normals).")
@@ -170,9 +193,7 @@ class TimoshenkoBeamForm(WeakForm):
 
         if d == 3:
             n_comp = 6
-            e1 = t_vec
-            e2 = n_vec
-            e3 = np.cross(e1, e2)
+            e1, e2, e3 = self._resolve_3d_frame(t_vec, n_vec)
             B_ab = np.zeros((E, Q, 4, N * n_comp), dtype=np.float64)
             # [axial e1.du/ds, torsion e1.dtheta/ds, bend_e2 e2.dtheta/ds, bend_e3 e3.dtheta/ds]
             for c in range(3):
@@ -244,19 +265,27 @@ class TimoshenkoBeamForm(WeakForm):
 
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Compute residual ``R_int(u) - f_ext``."""
-        _EA, _GAs, _EIz, _EIy, _GJ, q_load, _rho = self._eval_beam_params(ctx)
+        params = self._eval_beam_params(ctx)
         d = ctx.spatial_dim
         n_comp = 3 if d == 2 else 6
-        return self._compute_residual_from_ctx(ctx, q_load, n_comp)
+        return self._compute_residual_from_ctx(ctx, params, n_comp)
 
     def _compute_residual_from_ctx(
         self,
         ctx: ElementEvalContext,
-        q_load: NDArray[np.float64],
+        params: Tuple[
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+            NDArray[np.float64],
+        ],
         n_comp: int,
     ) -> NDArray[np.float64]:
         """Assemble internal beam force residual directly from interpolated fields and gradients."""
-        EA, GAs, EI_z, EI_y, GJ, _q, _rho = self._eval_beam_params(ctx)
+        EA, GAs, EI_z, EI_y, GJ, q_load, _rho = params
         eps_th = self._eval_thermal_strain(ctx)
         B_ab, B_s, _ = self._build_local_B(ctx)
         d = ctx.spatial_dim
@@ -283,9 +312,7 @@ class TimoshenkoBeamForm(WeakForm):
             L_e = w_sum[:, 0]
             r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma, B_s[:, 0, :])
         else:
-            e1 = t_vec
-            e2 = n_vec
-            e3 = np.cross(e1, e2)
+            e1, e2, e3 = self._resolve_3d_frame(t_vec, n_vec)
             eps_a = np.einsum("eqi,eqi->eq", e1, grads[:, :, :3]) - eps_th
             phi_p = np.einsum("eqi,eqi->eq", e1, grads[:, :, 3:6])
             kap_2 = np.einsum("eqi,eqi->eq", e2, grads[:, :, 3:6])

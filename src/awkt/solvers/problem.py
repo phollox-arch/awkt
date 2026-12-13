@@ -157,6 +157,10 @@ class NewtonRaphsonSolver:
         verbose: bool = True,
     ) -> None:
         """Configure Newton-Raphson tolerances, iteration limit, line search, LU reuse, and logging."""
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
+        if rtol <= 0.0 or atol <= 0.0:
+            raise ValueError(f"rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
         if jacobian_rebuild_freq < 1:
             raise ValueError(f"jacobian_rebuild_freq must be >= 1, got {jacobian_rebuild_freq}.")
         self.assembler = assembler
@@ -244,13 +248,20 @@ class NewtonRaphsonSolver:
 
             alpha = 1.0
             if self.line_search:
+                improved = False
                 for _ in range(8):
                     u_try = u.copy()
                     u_try[free_dofs] += alpha * du_free
                     R_try = self.assembler.assemble_residual(u=u_try, time=time)
                     if float(np.linalg.norm(R_try[free_dofs])) < res_norm:
+                        improved = True
                         break
                     alpha *= 0.5
+                if not improved:
+                    _SOLVER_LOGGER.warning(
+                        f"NewtonRaphsonSolver line search did not decrease ||R|| at iter {it} "
+                        f"(continuing with damped step alpha={alpha:.3g})."
+                    )
 
             mode_tag = "J" if rebuild else "LU-reuse"
             _emit_solver_log(
@@ -348,16 +359,34 @@ class TransientSolver:
                     f"WeakForm '{wf.name}' has supports_transient=False and cannot be used with TransientSolver."
                 )
         _check_pressure_nullspace_warning(self.assembler, bcs)
+        if self.theta < 1.0:
+            from awkt.weak_forms.euler import IncompressibleEulerForm
+
+            if any(
+                isinstance(wf, IncompressibleEulerForm) and getattr(wf, "stabilization", False)
+                for wf in self.assembler.weak_forms
+            ):
+                _SOLVER_LOGGER.warning(
+                    "TransientSolver with theta < 1.0 and stabilized IncompressibleEulerForm / "
+                    "IncompressibleNavierStokesForm uses Backward-Euler SUPG/PSPG residual terms; "
+                    "theta=1.0 is recommended for stabilized incompressible flow."
+                )
         if dt <= 0.0 or t_end <= t0:
             raise ValueError("Require dt > 0 and t_end > t0.")
         n_steps = int(np.ceil((t_end - t0) / dt))
         actual_dt = (t_end - t0) / n_steps
 
-        M = self.assembler.assemble_mass()
         u_curr = np.array(u0, dtype=np.float64, copy=True)
         d0, v0, _ = self.assembler.dof_manager.collect_dirichlet(bcs, time=t0)
         if d0.size > 0:
             u_curr[d0] = v0
+
+        # Evaluate initial mass matrix at (u_curr, t0) rather than u=0; reassemble per step if field-dependent
+        M = self.assembler.assemble_mass(u=u_curr, time=t0)
+        mass_is_state_dependent = self.nonlinear and any(
+            batch.material.is_field_dependent("rho") or batch.material.is_field_dependent("cp")
+            for batch in self.assembler._batches
+        )
 
         times = [float(t0)]
         snapshots = [u_curr.copy()]
@@ -374,6 +403,8 @@ class TransientSolver:
         for step_idx in range(1, n_steps + 1):
             t_old = t0 + (step_idx - 1) * actual_dt
             t_new = t0 + step_idx * actual_dt
+            if mass_is_state_dependent:
+                M = self.assembler.assemble_mass(u=u_curr, time=t_new)
 
             R_old = self.assembler.assemble_residual(u=u_curr, time=t_old) if theta < 1.0 else None
             d_dofs, d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=t_new)
@@ -424,6 +455,7 @@ class TransientSolver:
                     du_free = self.backend.solve_linear(J_ff, -g_free)
                     alpha = 1.0
                     if self.line_search:
+                        improved = False
                         for _ in range(8):
                             u_try = u_next.copy()
                             u_try[free_dofs] += alpha * du_free
@@ -434,8 +466,14 @@ class TransientSolver:
                             if R_old is not None:
                                 G_try += (1.0 - theta) * R_old
                             if float(np.linalg.norm(G_try[free_dofs])) < gnorm:
+                                improved = True
                                 break
                             alpha *= 0.5
+                        if not improved:
+                            _SOLVER_LOGGER.warning(
+                                f"TransientSolver line search did not decrease ||G|| at step {step_idx}, "
+                                f"Newton iter {it} (continuing with damped step alpha={alpha:.3g})."
+                            )
                     u_next[free_dofs] += alpha * du_free
 
                 if not step_converged:

@@ -151,7 +151,7 @@ def _eval_mass_flux(
 
 
 class EnthalpyTransportForm(WeakForm):
-    """Steady enthalpy energy transport weak form with SUPG stabilization (Path A).
+    """Steady enthalpy energy transport weak form with SUPG stabilization.
 
     Solves for specific enthalpy ``h`` under a prescribed mass flux ``G = rho * v``:
 
@@ -194,6 +194,7 @@ class EnthalpyTransportForm(WeakForm):
         self.supg_scale = float(supg_scale)
         self.min_diffusivity = float(min_diffusivity)
         self.mode: ThermalEvalMode = _validate_eval_mode(mode)
+        self.supports_transient = False
 
     def _assemble_blocks(
         self, ctx: ElementEvalContext, compute_jacobian: bool
@@ -264,7 +265,7 @@ class EnthalpyTransportForm(WeakForm):
 
 
 class LowMachBoilingFlowForm(WeakForm):
-    """Fully coupled steady low-Mach variable-density flow + enthalpy boiling weak form (Path B).
+    """Fully coupled steady low-Mach variable-density flow + enthalpy boiling weak form.
 
     Couples velocity ``v``, pressure ``p``, and specific enthalpy ``h`` monolithically:
 
@@ -315,6 +316,7 @@ class LowMachBoilingFlowForm(WeakForm):
         self.v_ref = float(v_ref)
         self.pressure_penalty = float(pressure_penalty)
         self.mode: ThermalEvalMode = _validate_eval_mode(mode)
+        self.supports_transient = False
         self._flow_helper = IncompressibleEulerForm(
             vel_field=vel_field,
             pres_field=pres_field,

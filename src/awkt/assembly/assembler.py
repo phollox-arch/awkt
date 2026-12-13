@@ -629,22 +629,36 @@ class Assembler:
             time=time,
         )
 
+    @staticmethod
+    def _batch_matches_active(wf: WeakForm, active_set: Optional[set[str]]) -> bool:
+        """Return True when ``active_set`` is None or intersects ``wf.row_fields``."""
+        if active_set is None:
+            return True
+        row_fields = getattr(wf, "row_fields", wf.fields)
+        return any(fn in active_set for fn in row_fields)
+
     def assemble_residual(
         self,
         u: Optional[NDArray[np.float64]] = None,
         time: float = 0.0,
         u_prev: Optional[NDArray[np.float64]] = None,
         dt: Optional[float] = None,
+        active_fields: Optional[Sequence[str]] = None,
     ) -> NDArray[np.float64]:
-        """Assemble global residual vector ``R(u)``."""
+        """Assemble global residual vector ``R(u)`` (optionally restricted to ``active_fields`` rows)."""
+        active_set = set(active_fields) if active_fields is not None else None
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
+            if not self._batch_matches_active(batch.weak_form, active_set):
+                continue
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Re = np.ascontiguousarray(batch.weak_form.compute_element_residual(ctx), dtype=np.float64)
             scatter_colored_vector_numba(
                 R, Re, batch.elem_dofs, batch.color_offsets, batch.color_elems
             )
         for fbatch in self._facet_batches:
+            if not self._batch_matches_active(fbatch.weak_form, active_set):
+                continue
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Re = np.ascontiguousarray(fbatch.weak_form.compute_element_residual(fctx), dtype=np.float64)
             scatter_colored_vector_numba(
@@ -658,16 +672,22 @@ class Assembler:
         time: float = 0.0,
         u_prev: Optional[NDArray[np.float64]] = None,
         dt: Optional[float] = None,
+        active_fields: Optional[Sequence[str]] = None,
     ) -> sp.csr_matrix:
         """Assemble global tangent/stiffness matrix ``J(u)`` in CSR format."""
+        active_set = set(active_fields) if active_fields is not None else None
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         for batch in self._batches:
+            if not self._batch_matches_active(batch.weak_form, active_set):
+                continue
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
             scatter_colored_matrix_numba(
                 data, Ke, batch.elem_to_csr, batch.color_offsets, batch.color_elems
             )
         for fbatch in self._facet_batches:
+            if not self._batch_matches_active(fbatch.weak_form, active_set):
+                continue
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Ke = np.ascontiguousarray(fbatch.weak_form.compute_element_jacobian(fctx), dtype=np.float64)
             scatter_colored_matrix_numba(
@@ -681,11 +701,15 @@ class Assembler:
         time: float = 0.0,
         u_prev: Optional[NDArray[np.float64]] = None,
         dt: Optional[float] = None,
+        active_fields: Optional[Sequence[str]] = None,
     ) -> Tuple[sp.csr_matrix, NDArray[np.float64]]:
         """Simultaneously assemble ``(J(u), R(u))`` in one parallel pass."""
+        active_set = set(active_fields) if active_fields is not None else None
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
         for batch in self._batches:
+            if not self._batch_matches_active(batch.weak_form, active_set):
+                continue
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke, Re = batch.weak_form.compute_element_system(ctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
@@ -701,6 +725,8 @@ class Assembler:
                 batch.color_elems,
             )
         for fbatch in self._facet_batches:
+            if not self._batch_matches_active(fbatch.weak_form, active_set):
+                continue
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Ke, Re = fbatch.weak_form.compute_element_system(fctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)

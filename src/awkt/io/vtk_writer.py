@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
@@ -92,6 +93,11 @@ def write_vtu(
         formatted_cell_data["physical_tag"] = phys_tags_per_block
     if cell_data:
         for name, vals in cell_data.items():
+            if len(vals) != len(selected_blocks):
+                raise ValueError(
+                    f"cell_data['{name}'] has {len(vals)} block array(s), "
+                    f"expected {len(selected_blocks)} matching exported element blocks."
+                )
             formatted_cell_data[name] = [np.asarray(v) for v in vals]
 
     mesh = meshio.Mesh(
@@ -116,8 +122,9 @@ def write_pvd(
         '<VTKFile type="Collection" version="0.1" byte_order="LittleEndian">',
         "  <Collection>",
     ]
+    pvd_dir = out_path.parent.resolve()
     for time_val, vtu_file in timesteps:
-        rel = Path(vtu_file).name if Path(vtu_file).parent == out_path.parent else str(vtu_file)
+        rel = Path(os.path.relpath(Path(vtu_file).resolve(), pvd_dir)).as_posix()
         lines.append(f'    <DataSet timestep="{time_val:.12g}" group="" part="0" file="{rel}"/>')
     lines.extend(["  </Collection>", "</VTKFile>", ""])
     out_path.write_text("\n".join(lines), encoding="utf-8")

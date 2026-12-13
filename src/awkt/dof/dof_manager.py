@@ -311,7 +311,7 @@ class DOFManager:
         field_name: str,
         fill_inactive: float = 0.0,
     ) -> NDArray[np.float64]:
-        """Extract nodal or element-wise values for ``field_name`` from a global vector.
+        """Extract nodal, edge, or element-wise values for ``field_name`` from a global vector.
 
         Returns shape ``(n_items,)`` for scalar fields or ``(n_items, n_comp)`` for multi-component fields.
         """
@@ -326,9 +326,18 @@ class DOFManager:
                 return out[:, 0]
             return out
 
+        if fld.location == "edge":
+            raw_edge = np.asarray(global_vec[self.field_slices[field_name]])
+            n_edges = self.edge_nodes[field_name].shape[0]
+            if fld.n_components == 1:
+                return raw_edge.reshape(n_edges)
+            return raw_edge.reshape(n_edges, fld.n_components)
+
+        target_dim = self.geometry.topological_dim if fld.manifold_dim is None else int(fld.manifold_dim)
+        target_blocks = self.geometry.get_blocks_by_dim(target_dim)
         chunks = [
             self.extract_block_field(global_vec, field_name, blk_idx, fill_inactive=fill_inactive)
-            for blk_idx, _blk in self._vol_blocks
+            for blk_idx, _blk in target_blocks
         ]
         if not chunks:
             return np.empty(0, dtype=np.float64) if fld.n_components == 1 else np.empty((0, fld.n_components), dtype=np.float64)
@@ -378,14 +387,16 @@ class DOFManager:
             global_vec[table[mask]] = arr[mask]
             return
 
-        total_vol = sum(blk.n_elements for _bi, blk in self._vol_blocks)
-        expected = (total_vol, fld.n_components)
+        target_dim = self.geometry.topological_dim if fld.manifold_dim is None else int(fld.manifold_dim)
+        target_blocks = self.geometry.get_blocks_by_dim(target_dim)
+        total_elem = sum(blk.n_elements for _bi, blk in target_blocks)
+        expected = (total_elem, fld.n_components)
         if arr.shape != expected:
             raise ValueError(
                 f"Element field '{field_name}' expects array shape {expected}, got {arr.shape}."
             )
         offset = 0
-        for blk_idx, blk in self._vol_blocks:
+        for blk_idx, blk in target_blocks:
             table = self.elem_dofs[field_name][blk_idx]
             sub = arr[offset : offset + blk.n_elements]
             mask = table >= 0
@@ -455,6 +466,11 @@ class DOFManager:
                 if callable(bc.value):
                     raw_e = np.asarray(bc.value(mids, time), dtype=np.float64)
                     if raw_e.ndim == 2 and raw_e.shape[1] == self.geometry.spatial_dim:
+                        if len(comps) > 1 and np.any(raw_e != 0.0):
+                            raise ValueError(
+                                f"Ambiguous vector DirichletBC on multi-component edge field '{fld.name}'; "
+                                "specify components=(c,) for each component."
+                            )
                         circ = np.sum(raw_e * edge_vecs, axis=1)
                         vals_e = np.broadcast_to(circ[:, None], (gids.size, len(comps)))
                     elif raw_e.ndim == 1 and raw_e.shape[0] == gids.size:
@@ -464,6 +480,11 @@ class DOFManager:
                 else:
                     raw_arr = np.asarray(bc.value, dtype=np.float64)
                     if raw_arr.ndim == 1 and raw_arr.shape[0] == self.geometry.spatial_dim:
+                        if len(comps) > 1 and np.any(raw_arr != 0.0):
+                            raise ValueError(
+                                f"Ambiguous vector DirichletBC on multi-component edge field '{fld.name}'; "
+                                "specify components=(c,) for each component."
+                            )
                         circ = edge_vecs @ raw_arr
                         vals_e = np.broadcast_to(circ[:, None], (gids.size, len(comps)))
                     else:

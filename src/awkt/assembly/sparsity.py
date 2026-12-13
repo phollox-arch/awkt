@@ -88,6 +88,39 @@ def build_csr_pattern(
     )
 
 
+from awkt.assembly.numba_kernels import njit
+
+
+@njit(cache=True)
+def _greedy_color_kernel(
+    elem_dofs: NDArray[np.int64],
+    dof_indptr: NDArray[np.int64],
+    dof_elems: NDArray[np.int64],
+) -> NDArray[np.int64]:
+    """Assign greedy graph colors in JIT-compiled code so same-color elements share zero DOFs."""
+    n_elem = elem_dofs.shape[0]
+    n_edof = elem_dofs.shape[1]
+    elem_colors = np.full(n_elem, -1, dtype=np.int64)
+    # Timestamp array avoids clearing a boolean mask for each element: forbidden[c] == e means color c is taken
+    forbidden = np.full(n_elem, -1, dtype=np.int64)
+
+    for e in range(n_elem):
+        for k in range(n_edof):
+            d = elem_dofs[e, k]
+            start = dof_indptr[d]
+            end = dof_indptr[d + 1]
+            for ptr in range(start, end):
+                nbr = dof_elems[ptr]
+                c = elem_colors[nbr]
+                if c >= 0:
+                    forbidden[c] = e
+        color = 0
+        while forbidden[color] == e:
+            color += 1
+        elem_colors[e] = color
+    return elem_colors
+
+
 def greedy_element_coloring(
     elem_dofs: NDArray[np.int64],
     n_dofs: int,
@@ -109,25 +142,11 @@ def greedy_element_coloring(
         ),
         shape=(n_dofs, n_elem),
     )
-    dof_indptr = dof_to_elems.indptr
-    dof_elems = dof_to_elems.indices
+    dof_indptr = np.ascontiguousarray(dof_to_elems.indptr, dtype=np.int64)
+    dof_elems = np.ascontiguousarray(dof_to_elems.indices, dtype=np.int64)
+    elem_dofs_c = np.ascontiguousarray(elem_dofs, dtype=np.int64)
 
-    elem_colors = np.full(n_elem, -1, dtype=np.int64)
-    # Timestamp array avoids clearing a boolean mask for each element: forbidden[c] == e means color c is taken
-    forbidden = np.full(n_elem, -1, dtype=np.int64)
-
-    for e in range(n_elem):
-        for k in range(n_edof):
-            d = int(elem_dofs[e, k])
-            for ptr in range(dof_indptr[d], dof_indptr[d + 1]):
-                nbr = int(dof_elems[ptr])
-                c = int(elem_colors[nbr])
-                if c >= 0:
-                    forbidden[c] = e
-        color = 0
-        while forbidden[color] == e:
-            color += 1
-        elem_colors[e] = color
+    elem_colors = _greedy_color_kernel(elem_dofs_c, dof_indptr, dof_elems)
 
     n_colors = int(elem_colors.max()) + 1
     order = np.argsort(elem_colors, kind="stable").astype(np.int64)

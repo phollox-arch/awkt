@@ -216,7 +216,7 @@ class SegregatedCoupledSolver:
                 if g_dofs.size == 0:
                     continue
                 for _ in range(n_in):
-                    J_full, R_cur = self.assembler.assemble_system(u=u, time=time)
+                    J_full, R_cur = self.assembler.assemble_system(u=u, time=time, active_fields=grp)
                     J_gg = J_full[g_dofs, :][:, g_dofs].tocsr()
                     if p_dt is not None and p_dt > 0.0 and M_global is not None:
                         J_gg = (J_gg + (1.0 / p_dt) * M_global[g_dofs, :][:, g_dofs]).tocsr()

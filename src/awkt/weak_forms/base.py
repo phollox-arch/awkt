@@ -156,6 +156,8 @@ class WeakForm(ABC):
             )
         self.name = str(name)
         self.fields: Tuple[str, ...] = tuple(fields)
+        # Subset of ``fields`` whose residual rows are populated by this weak form (for segregated filtering)
+        self.row_fields: Tuple[str, ...] = self.fields
         self.domains: Tuple[TagIdentifier, ...] = tuple(domains)
         self.is_boundary = bool(is_boundary)
         self.is_interior_facet = bool(is_interior_facet)
@@ -174,6 +176,11 @@ class WeakForm(ABC):
 
         Sign convention: ``R(u) = R_int(u) - f_ext = 0``, so at ``u = 0`` for a
         linear problem, ``K u = -R(0) = f_ext``.
+
+        Transient contract: compute spatial/steady Galerkin residuals only and supply
+        inertia via ``compute_element_mass``; ``ctx.field_values_prev`` and ``ctx.dt``
+        should only enter stabilization strong-residual terms (e.g. SUPG/PSPG), never
+        Galerkin accumulation terms.
         """
 
     @abstractmethod

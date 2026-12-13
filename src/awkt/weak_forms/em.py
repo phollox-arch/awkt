@@ -714,6 +714,7 @@ def compute_microwave_heating(
     eps_imag: float = 0.0,
     sigma_e: float = 0.0,
     domains: Optional[Sequence[TagIdentifier]] = None,
+    weak_form: Optional[Union[str, WeakForm]] = None,
 ) -> Dict[str, NDArray[np.float64]]:
     """Recover L2-projected nodal electric field magnitude ``|E|`` and RF heating power ``Q_mw`` [W/m^3]."""
     from awkt.assembly.assembler import _compute_nedelec_basis
@@ -726,7 +727,9 @@ def compute_microwave_heating(
     e2_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
     q_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
     tag_filter = set(geometry.resolve_tags(domains, dim=geometry.topological_dim)) if domains else None
-    dummy_wf = MicrowaveFrequencyForm(e_real_field, e_imag_field, frequency=frequency)
+    wf_key: Union[str, WeakForm] = (
+        weak_form if weak_form is not None else MicrowaveFrequencyForm(e_real_field, e_imag_field, frequency=frequency)
+    )
 
     for blk_idx, blk in geometry.get_blocks_by_dim(geometry.topological_dim):
         ref = get_reference_element(blk.cell_type)
@@ -755,7 +758,7 @@ def compute_microwave_heating(
             E_sq = np.sum(Er * Er, axis=-1) + np.sum(Ei * Ei, axis=-1)
 
             if material_db is not None:
-                mat = material_db.resolve(tid, dummy_wf, geometry=geometry)
+                mat = material_db.resolve(tid, wf_key, geometry=geometry)
                 eim = mat.evaluate("eps_imag", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=eps_imag)
                 sig = mat.evaluate("sigma_e", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=sigma_e)
             else:

@@ -512,6 +512,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
             (nu_tilde_field,) if tm == "spalart_allmaras" else (k_field, omega_field)
         )
         self.fields = (vel_field, pres_field, *self.turb_fields)
+        self.row_fields = (vel_field, pres_field)
 
     def _eval_rho_and_force(self, ctx: ElementEvalContext) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Evaluate fluid density (supporting inline ``rho`` override) and body force."""
@@ -552,42 +553,96 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
 
         Ke_vp, Re_vp = super().compute_element_system(ctx)
         E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
-        n_vp = N * (d + 1)
+        n_v = N * d
+        n_vp = n_v + N
         n_t = len(self.turb_fields) * N
         Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
         Ke = np.zeros((E, n_vp + n_t, n_vp + n_t), dtype=np.float64)
         Re[:, :n_vp] = Re_vp
         Ke[:, :n_vp, :n_vp] = Ke_vp
 
-        # Central FD sensitivity of (Re_v, Re_p) w.r.t. nodal turbulence values (exact d(mu_t)/d(turb))
-        for t_idx, fname in enumerate(self.turb_fields):
-            f_base = ctx.field_values[fname]
-            scale = max(float(np.max(np.abs(f_base))), 1.0)
-            eps_fd = 1e-6 * scale
+        # Exact quadrature-point chain-rule tangents d(Re_v, Re_p)/d(turb) contracted through ctx.N
+        assert ctx.grad_N is not None
+        v = ctx.field_values[self.vel_field]
+        grad_v = ctx.field_gradients[self.vel_field]
+        grad_p = ctx.field_gradients[self.pres_field]
+        rho, bf = self._eval_rho_and_force(ctx)
+        _, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+
+        if self.turb_model == "spalart_allmaras":
+            mu_t, dmu_dnt = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
+            dmu_list = [dmu_dnt]
+        else:
+            d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+            k_val = ctx.field_values[self.k_field]
+            w_val = ctx.field_values[self.omega_field]
+            mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(k_val, w_val, grad_v, d_w, rho, mu_mol)
+            eps_k = 1e-7 * max(float(np.max(np.abs(k_val))), 1e-4)
+            eps_w = 1e-7 * max(float(np.max(np.abs(w_val))), 1.0)
+            mu_kp = _sst_eddy_viscosity_and_blend(k_val + eps_k, w_val, grad_v, d_w, rho, mu_mol)[0]
+            mu_km = _sst_eddy_viscosity_and_blend(k_val - eps_k, w_val, grad_v, d_w, rho, mu_mol)[0]
+            mu_wp = _sst_eddy_viscosity_and_blend(k_val, w_val + eps_w, grad_v, d_w, rho, mu_mol)[0]
+            mu_wm = _sst_eddy_viscosity_and_blend(k_val, w_val - eps_w, grad_v, d_w, rho, mu_mol)[0]
+            dmu_list = [(mu_kp - mu_km) / (2.0 * eps_k), (mu_wp - mu_wm) / (2.0 * eps_w)]
+
+        two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
+
+        dtau_dmu: Optional[NDArray[np.float64]] = None
+        v_dot_gN: Optional[NDArray[np.float64]] = None
+        r_m: Optional[NDArray[np.float64]] = None
+        gN_dot_rm: Optional[NDArray[np.float64]] = None
+        if self.stabilization:
+            mu_eff = mu_mol + mu_t
+            vol = np.sum(ctx.jxw, axis=1)
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None]
+            tau_base = 1.0 / np.sqrt(self._last_denom_sq)
+            c_visc = 32.0 * mu_eff / ((rho * h_e * h_e) ** 2)
+            dtau_dmu = -0.5 * tau_base * c_visc / self._last_denom_sq
+            conv = np.einsum("eqj,eqij->eqi", v, grad_v)
+            r_m = rho[..., None] * conv + grad_p - bf
+            inv_dt = (
+                1.0 / ctx.dt
+                if (ctx.dt is not None and ctx.dt > 0.0 and self.vel_field in ctx.field_values_prev)
+                else 0.0
+            )
+            if inv_dt > 0.0:
+                r_m = r_m + (rho * inv_dt)[..., None] * (v - ctx.field_values_prev[self.vel_field])
+            if self.supg_scale != 0.0:
+                v_dot_gN = np.einsum("eqk,eqak->eqa", v, ctx.grad_N)
+            if self.pspg_scale != 0.0:
+                gN_dot_rm = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m)
+
+        for t_idx, dmu_dphi in enumerate(dmu_list):
             col_offset = n_vp + t_idx * N
-            for b in range(N):
-                phi_b = ctx.N[:, b][None, :] * eps_fd  # (1, Q)
-                f_p = dict(ctx.field_values)
-                f_m = dict(ctx.field_values)
-                f_p[fname] = f_base + phi_b
-                f_m[fname] = f_base - phi_b
-                ctx_p = ElementEvalContext(
-                    n_elem=ctx.n_elem, n_qp=ctx.n_qp, n_nodes=ctx.n_nodes, spatial_dim=ctx.spatial_dim,
-                    ref_dim=ctx.ref_dim, N=ctx.N, grad_N=ctx.grad_N, jxw=ctx.jxw, coords=ctx.coords,
-                    normals=ctx.normals, field_values=f_p, field_gradients=ctx.field_gradients,
-                    material=ctx.material, time=ctx.time, field_values_prev=ctx.field_values_prev, dt=ctx.dt,
-                )
-                ctx_m = ElementEvalContext(
-                    n_elem=ctx.n_elem, n_qp=ctx.n_qp, n_nodes=ctx.n_nodes, spatial_dim=ctx.spatial_dim,
-                    ref_dim=ctx.ref_dim, N=ctx.N, grad_N=ctx.grad_N, jxw=ctx.jxw, coords=ctx.coords,
-                    normals=ctx.normals, field_values=f_m, field_gradients=ctx.field_gradients,
-                    material=ctx.material, time=ctx.time, field_values_prev=ctx.field_values_prev, dt=ctx.dt,
-                )
-                Re_p = super().compute_element_residual(ctx_p)
-                Re_m = super().compute_element_residual(ctx_m)
-                Ke[:, :n_vp, col_offset + b] = (Re_p - Re_m) / (2.0 * eps_fd)
+            K_v_phi = np.einsum("eq,eqij,eqaj,qb,eq->eaib", dmu_dphi, two_eps, ctx.grad_N, ctx.N, ctx.jxw)
+            if dtau_dmu is not None and r_m is not None:
+                dtau_dphi = dtau_dmu * dmu_dphi
+                if self.supg_scale != 0.0 and v_dot_gN is not None:
+                    K_v_phi = K_v_phi + np.einsum(
+                        "eq,eqa,eqi,qb,eq->eaib", self.supg_scale * dtau_dphi, v_dot_gN, r_m, ctx.N, ctx.jxw
+                    )
+                if self.pspg_scale != 0.0 and gN_dot_rm is not None:
+                    Ke[:, n_v:n_vp, col_offset : col_offset + N] = np.einsum(
+                        "eq,eq,eqa,qb,eq->eab",
+                        self.pspg_scale * dtau_dphi,
+                        1.0 / rho,
+                        gN_dot_rm,
+                        ctx.N,
+                        ctx.jxw,
+                    )
+            Ke[:, :n_v, col_offset : col_offset + N] = K_v_phi.reshape(E, n_v, N)
 
         return Ke, Re
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute fluid inertial mass matrix padded to ``(v, p, *turb_fields)`` DOF width."""
+        M_vp = super().compute_element_mass(ctx)
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_vp = N * (d + 1)
+        n_t = len(self.turb_fields) * N
+        Me = np.zeros((E, n_vp + n_t, n_vp + n_t), dtype=np.float64)
+        Me[:, :n_vp, :n_vp] = M_vp
+        return Me
 
     def compute_element_system(
         self, ctx: ElementEvalContext
@@ -641,6 +696,7 @@ class SpalartAllmarasForm(WeakForm):
         )
         self.vel_field = vel_field
         self.nu_tilde_field = nu_tilde_field
+        self.row_fields = (nu_tilde_field,)
         self.wall_distance = wall_distance
         self.rho = float(rho) if rho is not None else None
         self.mu = float(mu) if mu is not None else None
@@ -702,24 +758,26 @@ class SpalartAllmarasForm(WeakForm):
         adv = np.einsum("eqd,eqd->eq", v, grad_nt)
         grad_nt_sq = np.sum(grad_nt * grad_nt, axis=-1)
         cross_diff = (cb2 / sigma) * grad_nt_sq
-        r_strong = adv - cross_diff - src
+        r_spatial = adv - cross_diff - src
 
-        inv_dt = (
-            1.0 / ctx.dt
-            if (ctx.dt is not None and ctx.dt > 0.0 and self.nu_tilde_field in ctx.field_values_prev)
-            else 0.0
-        )
-        if inv_dt > 0.0:
-            r_strong = r_strong + inv_dt * (nt - ctx.field_values_prev[self.nu_tilde_field])
-
-        Re_nt = np.einsum("qa,eq,eq->ea", ctx.N, r_strong, ctx.jxw)
+        # Galerkin residual excludes M*(u - u_prev)/dt because TransientSolver adds it via assemble_mass()
+        Re_nt = np.einsum("qa,eq,eq->ea", ctx.N, r_spatial, ctx.jxw)
         Re_nt += np.einsum("eq,eqad,eqd,eq->ea", diff_coeff, ctx.grad_N, grad_nt, ctx.jxw)
 
         if self.supg:
+            r_strong = r_spatial
+            inv_dt = (
+                1.0 / ctx.dt
+                if (ctx.dt is not None and ctx.dt > 0.0 and self.nu_tilde_field in ctx.field_values_prev)
+                else 0.0
+            )
+            if inv_dt > 0.0:
+                r_strong = r_strong + inv_dt * (nt - ctx.field_values_prev[self.nu_tilde_field])
             vol = np.sum(ctx.jxw, axis=1)
             h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
             v_sq = np.sum(v * v, axis=-1)
-            denom = np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * diff_coeff / (h_e * h_e)) ** 2 + 1e-24)
+            d_time = (2.0 * inv_dt) ** 2 if inv_dt > 0.0 else 0.0
+            denom = np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * diff_coeff / (h_e * h_e)) ** 2 + d_time + 1e-24)
             tau = self.supg_scale / denom
             v_dot_gN = np.einsum("eqd,eqad->eqa", v, ctx.grad_N)
             Re_nt += np.einsum("eq,eqa,eq,eq->ea", tau, v_dot_gN, r_strong, ctx.jxw)
@@ -837,6 +895,7 @@ class KOmegaSSTForm(WeakForm):
         self.vel_field = vel_field
         self.k_field = k_field
         self.omega_field = omega_field
+        self.row_fields = (k_field, omega_field)
         self.wall_distance = wall_distance
         self.rho = float(rho) if rho is not None else None
         self.mu = float(mu) if mu is not None else None
@@ -894,36 +953,40 @@ class KOmegaSSTForm(WeakForm):
 
         adv_k = rho * np.einsum("eqd,eqd->eq", v, grad_k)
         adv_w = rho * np.einsum("eqd,eqd->eq", v, grad_w)
-        r_k = adv_k - p_k + beta_star * rho * w_pos * k_pos
-        r_w = adv_w - prod_w + beta * rho * w_pos * w_pos - cross_w
+        r_k_spatial = adv_k - p_k + beta_star * rho * w_pos * k_pos
+        r_w_spatial = adv_w - prod_w + beta * rho * w_pos * w_pos - cross_w
 
-        if ctx.dt is not None and ctx.dt > 0.0:
-            inv_dt = 1.0 / ctx.dt
-            if self.k_field in ctx.field_values_prev:
-                r_k = r_k + rho * inv_dt * (k_val - ctx.field_values_prev[self.k_field])
-            if self.omega_field in ctx.field_values_prev:
-                r_w = r_w + rho * inv_dt * (w_val - ctx.field_values_prev[self.omega_field])
-
-        Re_k = np.einsum("qa,eq,eq->ea", ctx.N, r_k, ctx.jxw) + np.einsum(
+        # Galerkin residuals exclude M*(u - u_prev)/dt because TransientSolver adds it via assemble_mass()
+        Re_k = np.einsum("qa,eq,eq->ea", ctx.N, r_k_spatial, ctx.jxw) + np.einsum(
             "eq,eqad,eqd,eq->ea", diff_k, ctx.grad_N, grad_k, ctx.jxw
         )
-        Re_w = np.einsum("qa,eq,eq->ea", ctx.N, r_w, ctx.jxw) + np.einsum(
+        Re_w = np.einsum("qa,eq,eq->ea", ctx.N, r_w_spatial, ctx.jxw) + np.einsum(
             "eq,eqad,eqd,eq->ea", diff_w, ctx.grad_N, grad_w, ctx.jxw
         )
 
         if self.supg:
+            r_k_strong = r_k_spatial
+            r_w_strong = r_w_spatial
+            inv_dt = 1.0 / ctx.dt if (ctx.dt is not None and ctx.dt > 0.0) else 0.0
+            if inv_dt > 0.0:
+                if self.k_field in ctx.field_values_prev:
+                    r_k_strong = r_k_strong + rho * inv_dt * (k_val - ctx.field_values_prev[self.k_field])
+                if self.omega_field in ctx.field_values_prev:
+                    r_w_strong = r_w_strong + rho * inv_dt * (w_val - ctx.field_values_prev[self.omega_field])
             vol = np.sum(ctx.jxw, axis=1)
             h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
             v_sq = np.sum(v * v, axis=-1)
             v_dot_gN = np.einsum("eqd,eqad->eqa", v, ctx.grad_N)
+            d_time_k = (2.0 * inv_dt) ** 2 if (inv_dt > 0.0 and self.k_field in ctx.field_values_prev) else 0.0
+            d_time_w = (2.0 * inv_dt) ** 2 if (inv_dt > 0.0 and self.omega_field in ctx.field_values_prev) else 0.0
             tau_k = self.supg_scale / np.sqrt(
-                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_k / rho) / (h_e * h_e)) ** 2 + 1e-24
+                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_k / rho) / (h_e * h_e)) ** 2 + d_time_k + 1e-24
             )
             tau_w = self.supg_scale / np.sqrt(
-                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_w / rho) / (h_e * h_e)) ** 2 + 1e-24
+                (2.0 / h_e) ** 2 * v_sq + (4.0 * (diff_w / rho) / (h_e * h_e)) ** 2 + d_time_w + 1e-24
             )
-            Re_k += np.einsum("eq,eqa,eq,eq->ea", tau_k, v_dot_gN, r_k, ctx.jxw)
-            Re_w += np.einsum("eq,eqa,eq,eq->ea", tau_w, v_dot_gN, r_w, ctx.jxw)
+            Re_k += np.einsum("eq,eqa,eq,eq->ea", tau_k, v_dot_gN, r_k_strong, ctx.jxw)
+            Re_w += np.einsum("eq,eqa,eq,eq->ea", tau_w, v_dot_gN, r_w_strong, ctx.jxw)
 
         return Re_k, Re_w
 
@@ -1062,9 +1125,51 @@ def evaluate_turbulence_eddy_viscosity(
     if tm == "k_omega_sst":
         k_val = _smooth_pos(dof_manager.extract_field(solution, k_field), eps=1e-12)
         w_val = _smooth_max(dof_manager.extract_field(solution, omega_field), 1e-3, eps=1e-4)
-        mu_t_n = float(rho) * k_val / w_val
-        # Approximate SST a1 limiter cleanly if wall_distance nodal values are given (or return k/omega ratio)
-        _ = vel_field, wall_distance
+        if wall_distance is not None and vel_field in dof_manager.fields:
+            from awkt.assembly.numba_kernels import compute_volume_kinematics_numba
+            from awkt.mesh.quadrature import get_quadrature
+            from awkt.mesh.reference_elements import get_reference_element
+
+            if callable(wall_distance):
+                try:
+                    d_w_nodal = np.asarray(wall_distance(geometry.coords, 0.0), dtype=np.float64)
+                except TypeError:
+                    d_w_nodal = np.asarray(wall_distance(geometry.coords), dtype=np.float64)
+            else:
+                d_w_nodal = np.broadcast_to(np.asarray(wall_distance, dtype=np.float64), (geometry.n_nodes,)).copy()
+            d_w_nodal = np.maximum(d_w_nodal, 1e-8)
+
+            v_nodal = dof_manager.extract_field(solution, vel_field)
+            d = geometry.spatial_dim
+            lump = np.zeros(geometry.n_nodes, dtype=np.float64)
+            grad_acc = np.zeros((geometry.n_nodes, d, d), dtype=np.float64)
+            for _blk_idx, blk in geometry.get_blocks_by_dim(geometry.topological_dim):
+                ref = get_reference_element(blk.cell_type)
+                quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
+                N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
+                dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
+                w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
+                grad_N, jxw, _qp = compute_volume_kinematics_numba(
+                    geometry.coords, blk.connectivity, N_ref, dN_ref, w_ref
+                )
+                v_elem = v_nodal[blk.connectivity]  # (E, N, d)
+                gv_qp = np.einsum("eqad,eac->eqcd", grad_N, v_elem)  # (E, Q, d, d)
+                np.add.at(lump, blk.connectivity, np.einsum("qa,eq->ea", N_ref, jxw))
+                np.add.at(grad_acc, blk.connectivity, np.einsum("qa,eqcd,eq->eacd", N_ref, gv_qp, jxw))
+            active = lump > 0.0
+            grad_nodal = np.zeros_like(grad_acc)
+            grad_nodal[active] = grad_acc[active] / lump[active, None, None]
+            mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(
+                k_val[None, :],
+                w_val[None, :],
+                grad_nodal[None, :, :, :],
+                d_w_nodal[None, :],
+                rho_arr,
+                mu_arr,
+            )
+            mu_t_n = mu_t[0]
+        else:
+            mu_t_n = float(rho) * k_val / w_val
         return {"eddy_viscosity": mu_t_n, "viscosity_ratio": mu_t_n / max(float(mu), 1e-16)}
 
     raise ValueError(f"Unsupported RANS model {model!r}; expected 'spalart_allmaras' or 'k_omega_sst'.")

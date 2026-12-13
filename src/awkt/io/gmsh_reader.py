@@ -23,6 +23,7 @@ import numpy as np
 from awkt.mesh.geometry import ElementBlock, Geometry
 
 MESHIO_TO_AWKT: Dict[str, str] = {
+    "vertex": "point",
     "line": "line2",
     "line3": "line3",
     "triangle": "tri3",
@@ -67,8 +68,6 @@ def read_gmsh(
     blocks: List[ElementBlock] = []
     for idx, cell_block in enumerate(mesh.cells):
         ctype_raw = cell_block.type
-        if ctype_raw == "vertex":
-            continue
         if ctype_raw not in MESHIO_TO_AWKT:
             raise ValueError(f"Unsupported Gmsh/meshio cell type '{ctype_raw}'.")
         awkt_type = MESHIO_TO_AWKT[ctype_raw]
@@ -77,6 +76,9 @@ def read_gmsh(
             tags = np.asarray(phys_data_list[idx], dtype=np.int64)
         else:
             tags = np.zeros(conn.shape[0], dtype=np.int64)
+        # Skip untagged Gmsh geometry corner vertices (tag 0), but preserve physical 0D point groups
+        if ctype_raw == "vertex" and not np.any(tags != 0):
+            continue
         blocks.append(ElementBlock(cell_type=awkt_type, connectivity=conn, physical_tags=tags))
 
     physical_names: Dict[str, Tuple[int, int]] = {}

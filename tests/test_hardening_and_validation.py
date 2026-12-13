@@ -382,3 +382,310 @@ def test_volume_kinematics_rejects_inverted_and_zero_jacobian() -> None:
     )
     with pytest.raises(ValueError, match="Degenerate or inverted volume element"):
         Assembler(geom_deg, DOFManager(geom_deg, [Field("T", 1)]), mdb, [wf])
+
+
+def test_rans_transient_no_double_inertia_and_mass_shape() -> None:
+    """SA/SST Galerkin residuals exclude M*(u-u_prev)/dt; RANSNavierStokesForm mass matches DOF width."""
+    from awkt import KOmegaSSTForm, RANSNavierStokesForm, SpalartAllmarasForm
+
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    mdb.define_material("fl", rho=1.5, mu=1e-3, wall_distance=0.1)
+
+    wf_rans_sa = RANSNavierStokesForm("v", "p", turb_model="spalart_allmaras", domains=("domain",))
+    wf_sa = SpalartAllmarasForm("v", "nu_tilde", domains=("domain",), supg=False)
+    mdb.assign("domain", wf_rans_sa, "fl")
+    mdb.assign("domain", wf_sa, "fl")
+    dm_sa = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    asm_sa = Assembler(geom, dm_sa, mdb, [wf_rans_sa, wf_sa])
+
+    # RANSNavierStokesForm mass matrix must match full (v, p, nu_tilde) element DOF width (16)
+    batch_rans = asm_sa._batches[0]
+    Me_rans = wf_rans_sa.compute_element_mass(asm_sa._build_context(batch_rans, u=np.zeros(dm_sa.n_dofs), time=0.0))
+    assert Me_rans.shape == (4, batch_rans.elem_dofs.shape[1], batch_rans.elem_dofs.shape[1])
+
+    # With supg=False, SA Galerkin residual must not double-add (u - u_prev)/dt
+    u0 = np.zeros(dm_sa.n_dofs)
+    u1 = np.zeros(dm_sa.n_dofs)
+    u0[dm_sa.field_slices["nu_tilde"]] = 1.0
+    u1[dm_sa.field_slices["nu_tilde"]] = 2.0
+    asm_sa_only = Assembler(geom, dm_sa, mdb, [wf_sa])
+    np.testing.assert_allclose(
+        asm_sa_only.assemble_residual(u=u1, u_prev=u0, dt=0.5),
+        asm_sa_only.assemble_residual(u=u1),
+        atol=1e-14,
+    )
+
+    # Same check for KOmegaSSTForm with supg=False
+    wf_sst = KOmegaSSTForm("v", "k", "omega", domains=("domain",), supg=False)
+    mdb.assign("domain", wf_sst, "fl")
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("k", 1), Field("omega", 1)])
+    u0_s = np.zeros(dm_sst.n_dofs)
+    u1_s = np.zeros(dm_sst.n_dofs)
+    u0_s[dm_sst.field_slices["k"]] = 0.2
+    u1_s[dm_sst.field_slices["k"]] = 0.5
+    u0_s[dm_sst.field_slices["omega"]] = 2.0
+    u1_s[dm_sst.field_slices["omega"]] = 3.0
+    asm_sst_only = Assembler(geom, dm_sst, mdb, [wf_sst])
+    np.testing.assert_allclose(
+        asm_sst_only.assemble_residual(u=u1_s, u_prev=u0_s, dt=0.5),
+        asm_sst_only.assemble_residual(u=u1_s),
+        atol=1e-14,
+    )
+
+
+def test_material_vector_broadcast_and_callable_defaults() -> None:
+    """Material.evaluate preserves vector shape when n_elem == d and honors callable defaults."""
+    from awkt import Material
+
+    def k_with_default(T: np.ndarray, k0: float = 2.5) -> np.ndarray:
+        return k0 + 0.5 * T
+
+    mat = Material("m", {"v": [1.0, 0.0], "bf3": [0.0, 0.0, -9.81], "k": k_with_default})
+    v_eval = mat.evaluate("v", n_elem=2, n_qp=4)
+    assert v_eval.shape == (2, 4, 2)
+    np.testing.assert_allclose(v_eval[..., 0], 1.0)
+    np.testing.assert_allclose(v_eval[..., 1], 0.0)
+
+    bf3_eval = mat.evaluate("bf3", n_elem=3, n_qp=2)
+    assert bf3_eval.shape == (3, 2, 3)
+    np.testing.assert_allclose(bf3_eval[..., 2], -9.81)
+
+    T_vals = np.full((2, 4), 2.0)
+    k_eval = mat.evaluate("k", n_elem=2, n_qp=4, fields={"T": T_vals})
+    np.testing.assert_allclose(k_eval, 3.5)
+
+
+def test_transient_state_dependent_mass_and_theta_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """TransientSolver evaluates field-dependent mass at u_curr and warns on theta<1 stabilized NS."""
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    # Zero conduction (k=0), uniform source Q=10, cp(T) = 1 + T -> at T0=1, cp=2 so dT/dt = 5 -> T(0.1) = 1.5
+    mdb.define_material("var_cp", k=0.0, Q=10.0, rho=1.0, cp=lambda T: 1.0 + T)
+    wf = DiffusionForm("T", domains=("domain",))
+    mdb.assign("domain", wf, "var_cp")
+    dm = DOFManager(geom, [Field("T", 1)])
+    asm = Assembler(geom, dm, mdb, [wf])
+    u0 = np.ones(dm.n_dofs, dtype=np.float64)
+    _, snaps = TransientSolver(asm, nonlinear=True, theta=1.0, verbose=False).solve(u0, t_end=0.1, dt=0.1)
+    # If M had been frozen at u=0 (cp=1), T(0.1) would be 2.0 instead of 1.5
+    np.testing.assert_allclose(snaps[-1], 1.5, rtol=1e-10)
+
+    # Stabilized Navier-Stokes with theta < 1.0 emits warning
+    mdb_ns = MaterialDB()
+    mdb_ns.define_material("fl", rho=1.0, mu=0.1)
+    wf_ns = IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=True)
+    mdb_ns.assign("domain", wf_ns, "fl")
+    dm_ns = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    asm_ns = Assembler(geom, dm_ns, mdb_ns, [wf_ns])
+    bcs_ns = [
+        DirichletBC("v", boundaries=("left", "right", "bottom", "top"), value=[0.0, 0.0]),
+        DirichletBC("p", boundaries=("right",), value=0.0),
+    ]
+    caplog.set_level(logging.WARNING, logger="awkt.solvers")
+    TransientSolver(asm_ns, theta=0.5, nonlinear=True, verbose=False).solve(
+        np.zeros(dm_ns.n_dofs), t_end=0.1, dt=0.1, bcs=bcs_ns
+    )
+    assert any("theta < 1.0" in rec.message for rec in caplog.records)
+
+
+def test_dof_extract_edge_manifold_and_gmsh_vertex_roundtrip(tmp_path) -> None:
+    """DOFManager handles edge/manifold element fields; read_gmsh preserves tagged 0D point groups."""
+    import meshio
+    from awkt import read_gmsh, write_vtu
+
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    # 1. Edge field extraction
+    dm_e = DOFManager(geom, [Field("E", 1, location="edge")])
+    vec_e = np.arange(dm_e.n_dofs, dtype=np.float64)
+    np.testing.assert_allclose(dm_e.extract_field(vec_e, "E"), vec_e)
+
+    # 2. Lower-dimensional manifold element field insert & extract (1D edges in 2D mesh)
+    dm_m = DOFManager(geom, [Field("flux_b", 1, location="element", manifold_dim=1)])
+    n_b_elems = sum(blk.n_elements for _i, blk in geom.get_blocks_by_dim(1))
+    vals_b = np.linspace(1.0, 2.0, n_b_elems)
+    u_m = np.zeros(dm_m.n_dofs, dtype=np.float64)
+    dm_m.insert_field(u_m, "flux_b", vals_b)
+    np.testing.assert_allclose(dm_m.extract_field(u_m, "flux_b"), vals_b)
+
+    # 3. 1D Gmsh mesh with tagged 0D vertex endpoints roundtrips through read_gmsh and write_vtu
+    msh_path = tmp_path / "bar_1d.msh"
+    pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    cells = [
+        ("line", np.array([[0, 1], [1, 2]], dtype=np.int64)),
+        ("vertex", np.array([[0], [2]], dtype=np.int64)),
+    ]
+    cell_data = {
+        "gmsh:physical": [np.array([1, 1], dtype=np.int64), np.array([10, 11], dtype=np.int64)],
+        "gmsh:geometrical": [np.array([1, 1], dtype=np.int64), np.array([10, 11], dtype=np.int64)],
+    }
+    field_data = {
+        "bar": np.array([1, 1], dtype=np.int64),
+        "left": np.array([10, 0], dtype=np.int64),
+        "right": np.array([11, 0], dtype=np.int64),
+    }
+    meshio.Mesh(points=pts, cells=cells, cell_data=cell_data, field_data=field_data).write(
+        str(msh_path), file_format="gmsh22"
+    )
+    geom_1d = read_gmsh(msh_path, spatial_dim=1)
+    assert geom_1d.get_nodes_by_tags(["left"], ref_dim=0).tolist() == [0]
+    assert geom_1d.get_nodes_by_tags(["right"], ref_dim=0).tolist() == [2]
+    vtu_path = write_vtu(tmp_path / "bar_1d.vtu", geom_1d, min_dim=0)
+    assert vtu_path.exists()
+
+
+def test_edge_cases_thermal_newton_sst_and_beam(tmp_path) -> None:
+    """Verify steady-only thermal guard, Newton validation, SST a1 limiter, beam ref_vec, and VTK/edge checks."""
+    from awkt import (
+        EnthalpyTransportForm,
+        LowMachBoilingFlowForm,
+        MicrowaveFrequencyForm,
+        NewtonRaphsonSolver,
+        TimoshenkoBeamForm,
+        compute_microwave_heating,
+        evaluate_turbulence_eddy_viscosity,
+        write_pvd,
+        write_vtu,
+    )
+
+    # 1. Steady-only thermal flow forms advertise supports_transient=False
+    wf_h = EnthalpyTransportForm("h", domains=("domain",))
+    wf_lm = LowMachBoilingFlowForm("v", "p", "h", domains=("domain",))
+    assert wf_h.supports_transient is False
+    assert wf_lm.supports_transient is False
+
+    # 2. NewtonRaphsonSolver validates max_iter, rtol, atol
+    _, _, asm_nl = _simple_nonlinear_diffusion_assembler()
+    with pytest.raises(ValueError, match="max_iter"):
+        NewtonRaphsonSolver(asm_nl, max_iter=0)
+    with pytest.raises(ValueError, match="rtol"):
+        NewtonRaphsonSolver(asm_nl, rtol=0.0)
+    with pytest.raises(ValueError, match="atol"):
+        NewtonRaphsonSolver(asm_nl, atol=-1e-5)
+
+    # 3. SST evaluate_turbulence_eddy_viscosity applies a1 limiter when wall_distance is supplied
+    geom = make_unit_square_mesh(4, 4, cell_type="quad4")
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("k", 1), Field("omega", 1)])
+    u_sst = np.zeros(dm_sst.n_dofs, dtype=np.float64)
+    # High shear dv_x/dy = 100 so S*F2 >> a1*omega triggers the SST a1 cap
+    dm_sst.insert_field(u_sst, "v", np.column_stack((100.0 * geom.coords[:, 1], np.zeros(geom.n_nodes))))
+    dm_sst.insert_field(u_sst, "k", np.full(geom.n_nodes, 1.0))
+    dm_sst.insert_field(u_sst, "omega", np.full(geom.n_nodes, 1.0))
+    res_unlim = evaluate_turbulence_eddy_viscosity("k_omega_sst", geom, dm_sst, u_sst, rho=1.0, mu=1e-4)
+    res_lim = evaluate_turbulence_eddy_viscosity(
+        "k_omega_sst", geom, dm_sst, u_sst, rho=1.0, mu=1e-4, wall_distance=np.full(geom.n_nodes, 0.05)
+    )
+    assert float(np.max(res_lim["eddy_viscosity"])) < 0.1 * float(np.min(res_unlim["eddy_viscosity"]))
+
+    # 4. TimoshenkoBeamForm ref_vec validation
+    with pytest.raises(ValueError, match="ref_vec"):
+        TimoshenkoBeamForm("u", domains=("beam",), ref_vec=[0.0, 0.0, 0.0])
+    beam_ok = TimoshenkoBeamForm("u", domains=("beam",), E=1e9, nu=0.3, area=1e-3, I_z=1e-6, ref_vec=[0.0, 1.0, 0.0])
+    assert beam_ok.ref_vec is not None and np.isclose(np.linalg.norm(beam_ok.ref_vec), 1.0)
+
+    # 5. compute_microwave_heating resolves custom-named MicrowaveFrequencyForm
+    geom_rf = make_unit_square_mesh(2, 2, cell_type="tri3")
+    dm_rf = DOFManager(geom_rf, [Field("E_re", 1, location="edge"), Field("E_im", 1, location="edge")])
+    mdb_rf = MaterialDB()
+    mdb_rf.define_material("lossy", eps_r=2.0, eps_imag=0.5, sigma_e=0.1)
+    wf_rf = MicrowaveFrequencyForm("E_re", "E_im", domains=("domain",), frequency=2.45e9, name="custom_rf")
+    mdb_rf.assign("domain", wf_rf, "lossy")
+    u_rf = np.ones(dm_rf.n_dofs, dtype=np.float64)
+    mw = compute_microwave_heating(geom_rf, dm_rf, u_rf, frequency=2.45e9, material_db=mdb_rf, weak_form=wf_rf)
+    assert float(np.max(mw["Q_microwave"])) > 0.0
+
+    # 6. Ambiguous nonzero vector DirichletBC on multi-component edge field raises ValueError
+    dm_e2 = DOFManager(geom_rf, [Field("E", 2, location="edge")])
+    with pytest.raises(ValueError, match="Ambiguous vector DirichletBC"):
+        dm_e2.collect_dirichlet([DirichletBC("E", boundaries=("left",), value=[1.0, 0.0])])
+    # Homogeneous zero vector still works on all components
+    d_dofs, d_vals, _ = dm_e2.collect_dirichlet([DirichletBC("E", boundaries=("left",), value=[0.0, 0.0])])
+    assert d_dofs.size > 0 and np.all(d_vals == 0.0)
+
+    # 7. write_vtu validates cell_data length and write_pvd emits portable relative paths
+    with pytest.raises(ValueError, match="block array"):
+        write_vtu(tmp_path / "bad.vtu", geom, cell_data={"c": [np.zeros(1), np.zeros(1)]})
+    vtu_ok = write_vtu(tmp_path / "sub" / "step_0.vtu", geom)
+    pvd_ok = write_pvd(tmp_path / "series.pvd", [(0.0, vtu_ok.resolve())])
+    assert 'file="sub/step_0.vtu"' in pvd_ok.read_text(encoding="utf-8")
+
+
+def test_architecture_contracts_transient_filtering_and_manifold_degeneracy() -> None:
+    """Verify transient contract, active_fields segregated filtering, and degenerate manifold rejection."""
+    from awkt import (
+        ConvectionDiffusionForm,
+        IncompressibleEulerForm,
+        MindlinShellForm,
+        RANSNavierStokesForm,
+        SpalartAllmarasForm,
+        TimoshenkoBeamForm,
+    )
+
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    mdb = MaterialDB()
+    mdb.define_material("m", k=1.0, rho=1.2, cp=2.0, mu=0.05, v=[1.0, 0.2], wall_distance=0.1)
+
+    # 1. Transient Galerkin contract: unstabilized forms must not add M*(u-u_prev)/dt in compute_element_residual
+    for wf, flds in (
+        (DiffusionForm("T", domains=("domain",)), [Field("T", 1)]),
+        (ConvectionDiffusionForm("T", domains=("domain",), supg=False), [Field("T", 1)]),
+        (IncompressibleEulerForm("v", "p", domains=("domain",), stabilization=False), [Field("v", 2), Field("p", 1)]),
+        (
+            IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=False),
+            [Field("v", 2), Field("p", 1)],
+        ),
+    ):
+        mdb.assign("domain", wf, "m")
+        dm = DOFManager(geom, flds)
+        asm = Assembler(geom, dm, mdb, [wf])
+        rng = np.random.default_rng(7)
+        u0 = rng.standard_normal(dm.n_dofs)
+        u1 = rng.standard_normal(dm.n_dofs)
+        np.testing.assert_allclose(
+            asm.assemble_residual(u=u1, u_prev=u0, dt=0.25),
+            asm.assemble_residual(u=u1),
+            atol=1e-13,
+        )
+
+    # 2. active_fields group-filtered assembly matches full monolithic subblocks identically
+    wf_rans = RANSNavierStokesForm("v", "p", turb_model="spalart_allmaras", domains=("domain",))
+    wf_sa = SpalartAllmarasForm("v", "nu_tilde", domains=("domain",))
+    mdb.assign("domain", wf_rans, "m")
+    mdb.assign("domain", wf_sa, "m")
+    dm_r = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    asm_r = Assembler(geom, dm_r, mdb, [wf_rans, wf_sa])
+    u_r = np.linspace(0.1, 0.5, dm_r.n_dofs)
+    J_full, R_full = asm_r.assemble_system(u=u_r)
+    J_vp, R_vp = asm_r.assemble_system(u=u_r, active_fields=("v", "p"))
+    J_nt, R_nt = asm_r.assemble_system(u=u_r, active_fields=("nu_tilde",))
+
+    vp_idx = np.concatenate([
+        np.arange(dm_r.field_slices["v"].start, dm_r.field_slices["v"].stop),
+        np.arange(dm_r.field_slices["p"].start, dm_r.field_slices["p"].stop),
+    ])
+    nt_idx = np.arange(dm_r.field_slices["nu_tilde"].start, dm_r.field_slices["nu_tilde"].stop)
+    np.testing.assert_allclose(R_vp[vp_idx], R_full[vp_idx], atol=1e-14)
+    np.testing.assert_allclose(R_vp[nt_idx], 0.0, atol=1e-14)
+    np.testing.assert_allclose(J_vp[vp_idx, :][:, vp_idx].toarray(), J_full[vp_idx, :][:, vp_idx].toarray(), atol=1e-14)
+    np.testing.assert_allclose(R_nt[nt_idx], R_full[nt_idx], atol=1e-14)
+    np.testing.assert_allclose(R_nt[vp_idx], 0.0, atol=1e-14)
+    np.testing.assert_allclose(J_nt[nt_idx, :][:, nt_idx].toarray(), J_full[nt_idx, :][:, nt_idx].toarray(), atol=1e-14)
+
+    # 3. Degenerate zero-length beam and zero-area shell rejected by compute_manifold_kinematics_numba
+    geom_bad_beam = Geometry(
+        coords=np.array([[0.0, 0.0], [0.0, 0.0]], dtype=np.float64),
+        blocks=[ElementBlock("line2", np.array([[0, 1]], dtype=np.int64), np.array([1], dtype=np.int64))],
+        physical_names={"beam": (1, 1)},
+    )
+    wf_b = TimoshenkoBeamForm("u", domains=("beam",), E=1e9, nu=0.3, area=1e-3, I_z=1e-6)
+    with pytest.raises(ValueError, match="Degenerate manifold element"):
+        Assembler(geom_bad_beam, DOFManager(geom_bad_beam, [Field("u", 3, manifold_dim=1)]), mdb, [wf_b])
+
+    geom_bad_shell = Geometry(
+        coords=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float64),
+        blocks=[ElementBlock("tri3", np.array([[0, 1, 2]], dtype=np.int64), np.array([1], dtype=np.int64))],
+        physical_names={"shell": (1, 2)},
+    )
+    wf_sh = MindlinShellForm("u", domains=("shell",), E=1e9, nu=0.3, thickness=0.01)
+    with pytest.raises(ValueError, match="Degenerate manifold element"):
+        Assembler(geom_bad_shell, DOFManager(geom_bad_shell, [Field("u", 6, manifold_dim=2)]), mdb, [wf_sh])
