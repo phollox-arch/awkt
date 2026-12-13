@@ -217,14 +217,6 @@ class PETScBackend(LinearBackend):
         comm: Optional[Any] = None,
     ) -> None:
         """Configure PETSc KSP/PC options and MPI communicator (defaults to ``COMM_SELF``)."""
-        try:
-            from petsc4py import PETSc
-        except ImportError as exc:
-            raise ImportError(
-                "petsc4py is required for PETScBackend. Install petsc4py "
-                "(e.g., `pip install -e .[petsc]`)."
-            ) from exc
-
         if not str(ksp_type).strip():
             raise ValueError("PETScBackend ksp_type must be a non-empty string.")
         if not str(pc_type).strip():
@@ -233,6 +225,14 @@ class PETScBackend(LinearBackend):
             raise ValueError(f"PETScBackend rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
         if max_it < 1:
             raise ValueError(f"PETScBackend max_it must be >= 1, got {max_it}.")
+
+        try:
+            from petsc4py import PETSc
+        except ImportError as exc:
+            raise ImportError(
+                "petsc4py is required for PETScBackend. Install petsc4py "
+                "(e.g., `pip install -e .[petsc]`)."
+            ) from exc
 
         self._PETSc = PETSc
         self.ksp_type = ksp_type

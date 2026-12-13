@@ -27,31 +27,6 @@ from awkt.mesh.reference_elements import get_reference_element
 TagIdentifier = Union[int, str]
 
 
-@dataclass(frozen=True)
-class MeshQualityReport:
-    """Element Jacobian and distortion diagnostics returned by ``Geometry.check_quality``.
-
-    Attributes:
-        n_volume_elements: Total number of inspected top-dimensional / manifold elements.
-        min_det_j: Minimum quadrature-point Jacobian determinant (or manifold measure) observed.
-        max_det_j: Maximum quadrature-point Jacobian determinant (or manifold measure) observed.
-        n_inverted: Count of elements with at least one non-positive Jacobian determinant ``<= 0``.
-        inverted_elements: Tuple of ``(block_idx, element_idx)`` pairs for non-positive Jacobians.
-        is_valid: ``True`` when at least one volume element exists and ``n_inverted == 0``.
-    """
-
-    n_volume_elements: int
-    min_det_j: float
-    max_det_j: float
-    n_inverted: int
-    inverted_elements: Tuple[Tuple[int, int], ...] = ()
-
-    @property
-    def is_valid(self) -> bool:
-        """Return True if all inspected elements have strictly positive Jacobian determinants."""
-        return self.n_volume_elements > 0 and self.n_inverted == 0
-
-
 @dataclass
 class ElementBlock:
     """Contiguous block of elements sharing the same topology/cell type.

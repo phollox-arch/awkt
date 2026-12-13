@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import numpy as np
 import pytest
 
@@ -141,8 +142,8 @@ def test_transient_solver_rejects_mrf_via_capability_flag() -> None:
             solver.solve(np.zeros(dm.n_dofs), t_end=0.1, dt=0.05, bcs=bcs)
 
 
-def test_linear_static_info_and_backend_validation() -> None:
-    """LinearStaticSolver exposes LinearStaticInfo; SciPyBackend validates options eagerly."""
+def test_linear_static_info_and_backend_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LinearStaticSolver exposes LinearStaticInfo; backends validate options before optional imports."""
     geom = make_unit_square_mesh(3, 3, cell_type="quad4")
     mdb = MaterialDB()
     mdb.define_material("solid", k=2.0, Q=1.0)
@@ -169,8 +170,18 @@ def test_linear_static_info_and_backend_validation() -> None:
         SciPyBackend(rtol=-1e-5)
     with pytest.raises(ValueError, match="maxiter"):
         SciPyBackend(maxiter=0)
+    # Option ValueError checks must run before importing optional petsc4py
+    monkeypatch.setitem(sys.modules, "petsc4py", None)
     with pytest.raises(ValueError, match="rtol"):
         PETScBackend(rtol=0.0)
+    with pytest.raises(ValueError, match="ksp_type"):
+        PETScBackend(ksp_type="  ")
+    with pytest.raises(ValueError, match="pc_type"):
+        PETScBackend(pc_type="")
+    with pytest.raises(ValueError, match="max_it"):
+        PETScBackend(max_it=0)
+    with pytest.raises(ImportError, match="petsc4py is required"):
+        PETScBackend()
 
 
 def test_segregated_constructor_validation() -> None:
