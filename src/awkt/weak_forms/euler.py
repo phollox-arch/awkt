@@ -178,7 +178,7 @@ class IncompressibleEulerForm(WeakForm):
         tau_base = 1.0 / np.sqrt(denom_sq)
         tau_supg = self.supg_scale * tau_base
         tau_pspg = self.pspg_scale * tau_base
-        tau_lsic = self.lsic_scale * h_e * v_reg
+        tau_lsic = self.lsic_scale * rho * h_e * v_reg
         self._last_denom_sq = denom_sq
 
         # d(denom_sq^{-1/2})/dv_j = -a_inv * tau_base^3 * v_j = -tau_base * (a_inv * v_j / denom_sq)

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from typing import Callable, Dict, Optional, Sequence, Tuple, Union
+from numba import njit
 import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial import cKDTree
@@ -44,16 +45,205 @@ def _smooth_max(
     return b + _smooth_pos(a - b, eps=eps)
 
 
-def _extract_wall_sample_points(
-    geometry: Geometry, wall_boundaries: Sequence[TagIdentifier]
+@njit(cache=True)
+def _exact_dist_segments_2d(
+    pts: NDArray[np.float64],
+    seg_a: NDArray[np.float64],
+    seg_b: NDArray[np.float64],
+    ub_sq: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """Collect wall vertex coordinates and boundary element centroids for distance queries."""
-    target_tags = {geometry.resolve_tag(t) for t in wall_boundaries}
+    """Exact Euclidean distance from 2D query points to 2D wall line segments."""
+    n_pts = pts.shape[0]
+    n_seg = seg_a.shape[0]
+    out = np.empty(n_pts, dtype=np.float64)
+
+    # Precompute segment AABBs and edge vectors
+    min_x = np.empty(n_seg, dtype=np.float64)
+    max_x = np.empty(n_seg, dtype=np.float64)
+    min_y = np.empty(n_seg, dtype=np.float64)
+    max_y = np.empty(n_seg, dtype=np.float64)
+    ab_x = np.empty(n_seg, dtype=np.float64)
+    ab_y = np.empty(n_seg, dtype=np.float64)
+    ab_len2 = np.empty(n_seg, dtype=np.float64)
+    for s in range(n_seg):
+        ax = seg_a[s, 0]
+        ay = seg_a[s, 1]
+        bx = seg_b[s, 0]
+        by = seg_b[s, 1]
+        min_x[s] = ax if ax < bx else bx
+        max_x[s] = ax if ax > bx else bx
+        min_y[s] = ay if ay < by else by
+        max_y[s] = ay if ay > by else by
+        dx = bx - ax
+        dy = by - ay
+        ab_x[s] = dx
+        ab_y[s] = dy
+        ab_len2[s] = dx * dx + dy * dy
+
+    for i in range(n_pts):
+        px = pts[i, 0]
+        py = pts[i, 1]
+        best = ub_sq[i]
+        for s in range(n_seg):
+            # Cheap AABB lower bound
+            dx_box = 0.0
+            if px < min_x[s]:
+                dx_box = min_x[s] - px
+            elif px > max_x[s]:
+                dx_box = px - max_x[s]
+            dy_box = 0.0
+            if py < min_y[s]:
+                dy_box = min_y[s] - py
+            elif py > max_y[s]:
+                dy_box = py - max_y[s]
+            if dx_box * dx_box + dy_box * dy_box >= best:
+                continue
+
+            apx = px - seg_a[s, 0]
+            apy = py - seg_a[s, 1]
+            l2 = ab_len2[s]
+            if l2 > 0.0:
+                t = (apx * ab_x[s] + apy * ab_y[s]) / l2
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+            else:
+                t = 0.0
+            rx = apx - t * ab_x[s]
+            ry = apy - t * ab_y[s]
+            d2 = rx * rx + ry * ry
+            if d2 < best:
+                best = d2
+        out[i] = np.sqrt(best)
+    return out
+
+
+@njit(cache=True)
+def _exact_dist_triangles_3d(
+    pts: NDArray[np.float64],
+    tri_a: NDArray[np.float64],
+    tri_b: NDArray[np.float64],
+    tri_c: NDArray[np.float64],
+    ub_sq: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Exact Euclidean distance from 3D query points to 3D wall triangles (Ericson Voronoi regions)."""
+    n_pts = pts.shape[0]
+    n_tri = tri_a.shape[0]
+    out = np.empty(n_pts, dtype=np.float64)
+
+    min_x = np.empty(n_tri, dtype=np.float64)
+    max_x = np.empty(n_tri, dtype=np.float64)
+    min_y = np.empty(n_tri, dtype=np.float64)
+    max_y = np.empty(n_tri, dtype=np.float64)
+    min_z = np.empty(n_tri, dtype=np.float64)
+    max_z = np.empty(n_tri, dtype=np.float64)
+    for k in range(n_tri):
+        ax, ay, az = tri_a[k, 0], tri_a[k, 1], tri_a[k, 2]
+        bx, by, bz = tri_b[k, 0], tri_b[k, 1], tri_b[k, 2]
+        cx, cy, cz = tri_c[k, 0], tri_c[k, 1], tri_c[k, 2]
+        min_x[k] = min(ax, min(bx, cx))
+        max_x[k] = max(ax, max(bx, cx))
+        min_y[k] = min(ay, min(by, cy))
+        max_y[k] = max(ay, max(by, cy))
+        min_z[k] = min(az, min(bz, cz))
+        max_z[k] = max(az, max(bz, cz))
+
+    for i in range(n_pts):
+        px, py, pz = pts[i, 0], pts[i, 1], pts[i, 2]
+        best = ub_sq[i]
+        for k in range(n_tri):
+            dx_box = 0.0
+            if px < min_x[k]:
+                dx_box = min_x[k] - px
+            elif px > max_x[k]:
+                dx_box = px - max_x[k]
+            dy_box = 0.0
+            if py < min_y[k]:
+                dy_box = min_y[k] - py
+            elif py > max_y[k]:
+                dy_box = py - max_y[k]
+            dz_box = 0.0
+            if pz < min_z[k]:
+                dz_box = min_z[k] - pz
+            elif pz > max_z[k]:
+                dz_box = pz - max_z[k]
+            if dx_box * dx_box + dy_box * dy_box + dz_box * dz_box >= best:
+                continue
+
+            ax, ay, az = tri_a[k, 0], tri_a[k, 1], tri_a[k, 2]
+            bx, by, bz = tri_b[k, 0], tri_b[k, 1], tri_b[k, 2]
+            cx, cy, cz = tri_c[k, 0], tri_c[k, 1], tri_c[k, 2]
+            abx, aby, abz = bx - ax, by - ay, bz - az
+            acx, acy, acz = cx - ax, cy - ay, cz - az
+            apx, apy, apz = px - ax, py - ay, pz - az
+
+            d1 = abx * apx + aby * apy + abz * apz
+            d2 = acx * apx + acy * apy + acz * apz
+            if d1 <= 0.0 and d2 <= 0.0:
+                qx, qy, qz = ax, ay, az
+            else:
+                bpx, bpy, bpz = px - bx, py - by, pz - bz
+                d3 = abx * bpx + aby * bpy + abz * bpz
+                d4 = acx * bpx + acy * bpy + acz * bpz
+                if d3 >= 0.0 and d4 <= d3:
+                    qx, qy, qz = bx, by, bz
+                else:
+                    vc = d1 * d4 - d3 * d2
+                    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+                        v = d1 / (d1 - d3)
+                        qx, qy, qz = ax + v * abx, ay + v * aby, az + v * abz
+                    else:
+                        cpx, cpy, cpz = px - cx, py - cy, pz - cz
+                        d5 = abx * cpx + aby * cpy + abz * cpz
+                        d6 = acx * cpx + acy * cpy + acz * cpz
+                        if d6 >= 0.0 and d5 <= d6:
+                            qx, qy, qz = cx, cy, cz
+                        else:
+                            vb = d5 * d2 - d1 * d6
+                            if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+                                w = d2 / (d2 - d6)
+                                qx, qy, qz = ax + w * acx, ay + w * acy, az + w * acz
+                            else:
+                                va = d3 * d6 - d5 * d4
+                                if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+                                    w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+                                    qx = bx + w * (cx - bx)
+                                    qy = by + w * (cy - by)
+                                    qz = bz + w * (cz - bz)
+                                else:
+                                    denom = 1.0 / (va + vb + vc)
+                                    v = vb * denom
+                                    w = vc * denom
+                                    qx = ax + v * abx + w * acx
+                                    qy = ay + v * aby + w * acy
+                                    qz = az + v * abz + w * acz
+
+            rx, ry, rz = px - qx, py - qy, pz - qz
+            d2_val = rx * rx + ry * ry + rz * rz
+            if d2_val < best:
+                best = d2_val
+        out[i] = np.sqrt(best)
+    return out
+
+
+def _extract_wall_primitives(
+    geometry: Geometry, wall_boundaries: Sequence[TagIdentifier]
+) -> Tuple[NDArray[np.float64], Optional[Tuple[NDArray[np.float64], ...]]]:
+    """Extract wall vertices (for KD-tree upper bound) and exact facet primitives (segments/triangles)."""
+    b_dim = max(geometry.spatial_dim - 1, 0)
+    target_tags = {geometry.resolve_tag(t, dim=b_dim) for t in wall_boundaries}
     if not target_tags:
         raise ValueError("wall_boundaries must contain at least one boundary tag or name.")
 
-    b_dim = max(geometry.spatial_dim - 1, 0)
+    d = geometry.spatial_dim
     pts_chunks: list[NDArray[np.float64]] = []
+    seg_a_chunks: list[NDArray[np.float64]] = []
+    seg_b_chunks: list[NDArray[np.float64]] = []
+    tri_a_chunks: list[NDArray[np.float64]] = []
+    tri_b_chunks: list[NDArray[np.float64]] = []
+    tri_c_chunks: list[NDArray[np.float64]] = []
+
     for blk in geometry.blocks:
         if blk.ref_dim != b_dim:
             continue
@@ -62,12 +252,64 @@ def _extract_wall_sample_points(
             continue
         elems = blk.connectivity[mask]
         elem_coords = geometry.coords[elems]  # (E, N, d)
-        pts_chunks.append(elem_coords.reshape(-1, geometry.spatial_dim))
-        pts_chunks.append(np.mean(elem_coords, axis=1))
+        pts_chunks.append(elem_coords.reshape(-1, d))
+
+        if d == 2 and b_dim == 1:
+            if blk.cell_type == "line3":
+                # Split quadratic edge into two sub-segments through mid-node 2
+                seg_a_chunks.append(elem_coords[:, 0, :])
+                seg_b_chunks.append(elem_coords[:, 2, :])
+                seg_a_chunks.append(elem_coords[:, 2, :])
+                seg_b_chunks.append(elem_coords[:, 1, :])
+            else:
+                seg_a_chunks.append(elem_coords[:, 0, :])
+                seg_b_chunks.append(elem_coords[:, 1, :])
+        elif d == 3 and b_dim == 2:
+            if blk.cell_type == "tri3":
+                tri_a_chunks.append(elem_coords[:, 0, :])
+                tri_b_chunks.append(elem_coords[:, 1, :])
+                tri_c_chunks.append(elem_coords[:, 2, :])
+            elif blk.cell_type == "tri6":
+                for i0, i1, i2 in ((0, 3, 5), (3, 1, 4), (5, 4, 2), (3, 4, 5)):
+                    tri_a_chunks.append(elem_coords[:, i0, :])
+                    tri_b_chunks.append(elem_coords[:, i1, :])
+                    tri_c_chunks.append(elem_coords[:, i2, :])
+            elif blk.cell_type == "quad4":
+                for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
+                    tri_a_chunks.append(elem_coords[:, i0, :])
+                    tri_b_chunks.append(elem_coords[:, i1, :])
+                    tri_c_chunks.append(elem_coords[:, i2, :])
+            elif blk.cell_type == "quad9":
+                for i0, i1, i2 in (
+                    (0, 4, 8), (4, 1, 8), (1, 5, 8), (5, 2, 8),
+                    (2, 6, 8), (6, 3, 8), (3, 7, 8), (7, 0, 8),
+                ):
+                    tri_a_chunks.append(elem_coords[:, i0, :])
+                    tri_b_chunks.append(elem_coords[:, i1, :])
+                    tri_c_chunks.append(elem_coords[:, i2, :])
+            elif blk.cell_type == "quad8":
+                for i0, i1, i2 in (
+                    (0, 4, 7), (4, 1, 5), (5, 2, 6), (6, 3, 7), (4, 5, 6), (4, 6, 7),
+                ):
+                    tri_a_chunks.append(elem_coords[:, i0, :])
+                    tri_b_chunks.append(elem_coords[:, i1, :])
+                    tri_c_chunks.append(elem_coords[:, i2, :])
 
     if not pts_chunks:
         raise ValueError(f"No boundary elements found matching wall_boundaries={wall_boundaries!r}.")
-    return np.unique(np.vstack(pts_chunks), axis=0)
+    wall_pts = np.unique(np.vstack(pts_chunks), axis=0)
+    if d == 2 and seg_a_chunks:
+        return wall_pts, (
+            np.ascontiguousarray(np.vstack(seg_a_chunks), dtype=np.float64),
+            np.ascontiguousarray(np.vstack(seg_b_chunks), dtype=np.float64),
+        )
+    if d == 3 and tri_a_chunks:
+        return wall_pts, (
+            np.ascontiguousarray(np.vstack(tri_a_chunks), dtype=np.float64),
+            np.ascontiguousarray(np.vstack(tri_b_chunks), dtype=np.float64),
+            np.ascontiguousarray(np.vstack(tri_c_chunks), dtype=np.float64),
+        )
+    return wall_pts, None
 
 
 def make_wall_distance_callable(
@@ -75,18 +317,26 @@ def make_wall_distance_callable(
     wall_boundaries: Sequence[TagIdentifier],
     min_dist: float = 1e-9,
 ) -> Callable[[NDArray[np.float64], float], NDArray[np.float64]]:
-    """Build a KD-tree callable returning Euclidean distance to ``wall_boundaries`` at any coordinates."""
-    wall_pts = _extract_wall_sample_points(geometry, wall_boundaries)
+    """Build a callable returning exact Euclidean distance to ``wall_boundaries`` facets."""
+    wall_pts, primitives = _extract_wall_primitives(geometry, wall_boundaries)
     tree = cKDTree(wall_pts)
     d = geometry.spatial_dim
     floor = float(min_dist)
 
     def _eval_wall_distance(coords: NDArray[np.float64], time: float = 0.0) -> NDArray[np.float64]:
-        """Query exact nearest-wall Euclidean distance at quadrature or nodal points."""
+        """Query exact nearest-wall Euclidean distance to wall segments (2D) or triangles (3D)."""
         _ = time
         arr = np.asarray(coords, dtype=np.float64)
         orig_shape = arr.shape[:-1]
-        dists, _ = tree.query(arr.reshape(-1, d))
+        pts = np.ascontiguousarray(arr.reshape(-1, d), dtype=np.float64)
+        ub_dists, _ = tree.query(pts)
+        if primitives is None:
+            return np.maximum(ub_dists, floor).reshape(orig_shape)
+        ub_sq = np.ascontiguousarray(ub_dists * ub_dists + 1e-30, dtype=np.float64)
+        if d == 2:
+            dists = _exact_dist_segments_2d(pts, primitives[0], primitives[1], ub_sq)
+        else:
+            dists = _exact_dist_triangles_3d(pts, primitives[0], primitives[1], primitives[2], ub_sq)
         return np.maximum(dists, floor).reshape(orig_shape)
 
     return _eval_wall_distance
@@ -255,11 +505,17 @@ class LESNavierStokesForm(IncompressibleNavierStokesForm):
             return mu_mol + mu_t, coeff / gdot, eps
 
         if self.model == "wale":
+            # Embed 2D velocity gradient into 3D so the 1/3 deviatoric trace does not
+            # annihilate S^d for divergence-free 2D flows (where G^2 = -det(G) * I_2).
             g_sq = np.einsum("eqik,eqkj->eqij", grad_v, grad_v)
             tr_gsq = np.einsum("eqii->eq", g_sq)
             eye_d = np.eye(d, dtype=np.float64)[None, None, :, :]
-            s_d = 0.5 * (g_sq + np.swapaxes(g_sq, -1, -2)) - (tr_gsq / float(d))[..., None, None] * eye_d
-            sd2 = np.maximum(np.sum(s_d * s_d, axis=(-2, -1)), 0.0)
+            s_d = 0.5 * (g_sq + np.swapaxes(g_sq, -1, -2)) - (tr_gsq / 3.0)[..., None, None] * eye_d
+            sd2 = np.sum(s_d * s_d, axis=(-2, -1))
+            if d == 2:
+                # Out-of-plane (z,z) deviatoric component: -tr(G^2) / 3
+                sd2 = sd2 + (tr_gsq / 3.0) ** 2
+            sd2 = np.maximum(sd2, 0.0)
             s2 = np.maximum(np.sum(eps * eps, axis=(-2, -1)), 0.0)
             num = np.power(sd2, 1.5)
             den = np.power(s2, 2.5) + np.power(sd2, 1.25) + 1e-24

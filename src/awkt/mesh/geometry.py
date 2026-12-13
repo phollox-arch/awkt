@@ -135,18 +135,25 @@ class Geometry:
             return self.spatial_dim
         return max(b.ref_dim for b in self.blocks)
 
-    def resolve_tag(self, tag: TagIdentifier, dim: Optional[int] = None) -> int:
-        """Resolve a physical group name or integer tag into its integer tag ID."""
+    def resolve_tag_with_dim(
+        self, tag: TagIdentifier, dim: Optional[int] = None
+    ) -> Tuple[int, Optional[int]]:
+        """Resolve a physical group name or integer tag into ``(tag_id, tag_dim)``."""
         if isinstance(tag, (int, np.integer)):
-            return int(tag)
+            return int(tag), dim
         if tag in self.physical_names:
             tag_id, tag_dim = self.physical_names[tag]
             if dim is not None and tag_dim != dim:
                 raise ValueError(
                     f"Physical group '{tag}' has dimension {tag_dim}, expected {dim}."
                 )
-            return int(tag_id)
+            return int(tag_id), int(tag_dim)
         raise KeyError(f"Unknown physical tag '{tag}'. Available: {list(self.physical_names.keys())}")
+
+    def resolve_tag(self, tag: TagIdentifier, dim: Optional[int] = None) -> int:
+        """Resolve a physical group name or integer tag into its integer tag ID."""
+        tag_id, _tag_dim = self.resolve_tag_with_dim(tag, dim=dim)
+        return tag_id
 
     def resolve_tags(self, tags: Sequence[TagIdentifier], dim: Optional[int] = None) -> Tuple[int, ...]:
         """Resolve a sequence of tag names/IDs into a tuple of integer tag IDs."""
@@ -161,13 +168,23 @@ class Geometry:
         tags: Sequence[TagIdentifier],
         ref_dim: Optional[int] = None,
     ) -> List[Tuple[int, NDArray[np.int64]]]:
-        """Return ``(block_idx, element_indices)`` for elements matching any of ``tags``."""
-        tag_ids = set(self.resolve_tags(tags, dim=ref_dim))
+        """Return ``(block_idx, element_indices)`` for elements matching any of ``tags``.
+
+        Named physical groups preserve their topological dimension even when ``ref_dim``
+        is ``None``, preventing collisions between same-numbered groups of different
+        dimensions (e.g. a 0D point tag ``1`` and a 2D surface tag ``1``).
+        """
+        resolved = [self.resolve_tag_with_dim(t, dim=ref_dim) for t in tags]
         matches: List[Tuple[int, NDArray[np.int64]]] = []
         for idx, blk in enumerate(self.blocks):
             if ref_dim is not None and blk.ref_dim != ref_dim:
                 continue
-            mask = np.isin(blk.physical_tags, list(tag_ids))
+            blk_tag_ids = [
+                tid for tid, tdim in resolved if tdim is None or tdim == blk.ref_dim
+            ]
+            if not blk_tag_ids:
+                continue
+            mask = np.isin(blk.physical_tags, blk_tag_ids)
             elem_ids = np.flatnonzero(mask).astype(np.int64)
             if elem_ids.size > 0:
                 matches.append((idx, elem_ids))

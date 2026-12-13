@@ -496,15 +496,22 @@ class DOFManager:
                         )
                 continue
 
-            use_bdim = all(
-                (not isinstance(b, str))
-                or (b in self.geometry.physical_names and self.geometry.physical_names[b][1] == bdim)
-                for b in bc.boundaries
-            )
-            nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=bdim if use_bdim else None)
-            if nodes.size == 0 and use_bdim:
-                # Also check if boundary elements exist at lower dim (e.g. 0D or mixed)
-                nodes = self.geometry.get_nodes_by_tags(bc.boundaries, ref_dim=None)
+            node_chunks: List[NDArray[np.int64]] = []
+            for b in bc.boundaries:
+                if isinstance(b, str):
+                    # Named physical group carries its exact topological dimension
+                    b_nodes = self.geometry.get_nodes_by_tags((b,), ref_dim=None)
+                else:
+                    b_nodes = self.geometry.get_nodes_by_tags((b,), ref_dim=bdim)
+                    if b_nodes.size == 0 and bdim > 0:
+                        # Fallback to lower-dimensional entities (e.g. 0D points), never volume
+                        for lower_dim in range(bdim - 1, -1, -1):
+                            b_nodes = self.geometry.get_nodes_by_tags((b,), ref_dim=lower_dim)
+                            if b_nodes.size > 0:
+                                break
+                if b_nodes.size > 0:
+                    node_chunks.append(b_nodes)
+            nodes = np.unique(np.concatenate(node_chunks)).astype(np.int64) if node_chunks else np.empty(0, dtype=np.int64)
             if nodes.size == 0:
                 continue
 

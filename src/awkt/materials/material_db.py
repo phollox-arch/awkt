@@ -311,18 +311,19 @@ class MaterialDB:
         domain_tag_id: int,
         weak_form: Union[str, Any],
         geometry: Optional[Geometry] = None,
+        ref_dim: Optional[int] = None,
     ) -> Material:
         """Look up the ``Material`` assigned to ``(domain_tag_id, weak_form)``.
 
         Checks both integer ``domain_tag_id`` and any matching physical group name
-        in ``geometry.physical_names``, preferring exact ``weak_form`` matches over
-        the ``'*'`` wildcard.
+        in ``geometry.physical_names`` (filtered by ``ref_dim`` when provided),
+        preferring exact ``weak_form`` matches over the ``'*'`` wildcard.
         """
         wf_key = weak_form if isinstance(weak_form, str) else str(weak_form.name)
         candidate_domains: list[TagIdentifier] = [int(domain_tag_id)]
         if geometry is not None:
-            for name, (tag_id, _dim) in geometry.physical_names.items():
-                if int(tag_id) == int(domain_tag_id):
+            for name, (tag_id, tag_dim) in geometry.physical_names.items():
+                if int(tag_id) == int(domain_tag_id) and (ref_dim is None or int(tag_dim) == int(ref_dim)):
                     candidate_domains.append(name)
 
         for wf in (wf_key, "*"):

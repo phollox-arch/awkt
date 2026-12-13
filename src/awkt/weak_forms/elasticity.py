@@ -631,12 +631,7 @@ def compute_stress_strain(
                 )
 
             sigma = np.einsum("eqij,eqj->eqi", D, eps)
-            szz_qp: Optional[NDArray[np.float64]] = None
-            if dim == 2:
-                if plane_stress:
-                    szz_qp = np.zeros_like(sigma[:, :, 0])
-                else:
-                    szz_qp = nu * (sigma[:, :, 0] + sigma[:, :, 1])
+            thermal_szz: Optional[NDArray[np.float64]] = None
 
             if T_nodal is not None and mat.has("alpha"):
                 alpha = mat.evaluate("alpha", conn.shape[0], N_ref.shape[0], fields=f_vals, coords=qp_coords)
@@ -646,13 +641,23 @@ def compute_stress_strain(
                     beta = E_mod / (1.0 - nu) if plane_stress else E_mod / (1.0 - 2.0 * nu)
                     sigma[:, :, 0] -= beta * alpha * dT
                     sigma[:, :, 1] -= beta * alpha * dT
-                    if not plane_stress and szz_qp is not None:
-                        szz_qp = szz_qp - (E_mod * alpha * dT)
+                    if not plane_stress:
+                        thermal_szz = E_mod * alpha * dT
                 else:
                     beta = E_mod / (1.0 - 2.0 * nu)
                     sigma[:, :, 0] -= beta * alpha * dT
                     sigma[:, :, 1] -= beta * alpha * dT
                     sigma[:, :, 2] -= beta * alpha * dT
+
+            szz_qp: Optional[NDArray[np.float64]] = None
+            if dim == 2:
+                if plane_stress:
+                    szz_qp = np.zeros_like(sigma[:, :, 0])
+                else:
+                    # Exact plane-strain constitutive relation: sigma_zz = nu*(sigma_xx + sigma_yy) - E*alpha*dT
+                    szz_qp = nu * (sigma[:, :, 0] + sigma[:, :, 1])
+                    if thermal_szz is not None:
+                        szz_qp = szz_qp - thermal_szz
 
             # Row-sum lumped L2 projection weights w_ea = sum_q N_{q,a} jxw_{e,q}
             w_ea = np.einsum("qa,eq->ea", N_ref, jxw)

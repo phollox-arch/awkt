@@ -514,7 +514,8 @@ class LowMachBoilingFlowForm(WeakForm):
             tau_base = 1.0 / np.sqrt(denom_sq)
             tau_supg = self.supg_scale * tau_base
             tau_pspg = self.pspg_scale * tau_base
-            tau_lsic = self.lsic_scale * h_e * v_reg
+            tau_lsic = self.lsic_scale * rho * h_e * v_reg
+            dtau_lsic_dh = self.lsic_scale * drho_dh * h_e * v_reg
             factor = -(a_inv[..., None] * v) / denom_sq[..., None]
             dtau_supg = tau_supg[..., None] * factor
             dtau_pspg = tau_pspg[..., None] * factor
@@ -581,6 +582,14 @@ class LowMachBoilingFlowForm(WeakForm):
                         tau_lsic,
                         (d2rho_dh2 * rho - drho_dh * drho_dh) * (inv_rho * inv_rho) * v_dot_gh,
                         ctx.grad_N,
+                        ctx.N,
+                        ctx.jxw,
+                    )
+                    K_vh += np.einsum(
+                        "eq,eqai,eq,qb,eq->eaib",
+                        dtau_lsic_dh,
+                        ctx.grad_N,
+                        div_exp,
                         ctx.N,
                         ctx.jxw,
                     )

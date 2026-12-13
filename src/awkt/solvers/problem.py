@@ -125,6 +125,17 @@ class LinearStaticSolver:
             K, -R, bcs=bcs, time=time, lifting=True
         )
         u_free = self.backend.solve_linear(K_ff, rhs_eff)
+        if not np.all(np.isfinite(u_free)):
+            self.last_info = LinearStaticInfo(
+                converged=False,
+                n_free_dofs=int(free_dofs.size),
+                n_dirichlet_dofs=int(d_dofs.size),
+                residual_norm=float("nan"),
+            )
+            raise RuntimeError(
+                "LinearStaticSolver failed: linear solve produced non-finite values "
+                "(matrix may be singular or ill-conditioned)."
+            )
         res_norm = float(np.linalg.norm(K_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0
         self.last_info = LinearStaticInfo(
             converged=bool(np.isfinite(res_norm)),
@@ -133,6 +144,25 @@ class LinearStaticSolver:
             residual_norm=res_norm,
         )
         return self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
+
+
+def _is_residual_converged(
+    res_norm: float,
+    ref_norm: Optional[float],
+    atol: float,
+    rtol: float,
+    iteration: int,
+) -> bool:
+    """Scale-safe convergence check preventing false iter-0 exit when ``||R(u0)|| < atol``."""
+    if not np.isfinite(res_norm):
+        return False
+    if res_norm == 0.0:
+        return True
+    if iteration == 0:
+        return False
+    if ref_norm is not None and res_norm <= rtol * ref_norm:
+        return True
+    return ref_norm is not None and ref_norm > atol and res_norm <= atol
 
 
 class NewtonRaphsonSolver:
@@ -209,14 +239,24 @@ class NewtonRaphsonSolver:
             r_free = R[free_dofs]
             res_norm = float(np.linalg.norm(r_free))
             norms.append(res_norm)
+            if not np.isfinite(res_norm):
+                self.last_info = NewtonInfo(
+                    converged=False,
+                    iterations=it,
+                    residual_norms=norms,
+                    jacobian_builds=jacobian_builds,
+                )
+                raise RuntimeError(
+                    f"Newton-Raphson aborted at iteration {it}: residual norm is non-finite ({res_norm})."
+                )
             if ref_norm is None:
-                ref_norm = max(res_norm, 1e-16)
-            rel_norm = res_norm / ref_norm
+                ref_norm = res_norm
+            rel_norm = res_norm / max(ref_norm, 1e-30)
 
             if callback is not None:
                 callback(it, res_norm, u)
 
-            if res_norm <= self.atol or res_norm <= self.rtol * ref_norm:
+            if _is_residual_converged(res_norm, ref_norm, self.atol, self.rtol, it):
                 _emit_solver_log(
                     f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
                     f"(rel = {rel_norm:.3e}) [converged]",
@@ -245,6 +285,35 @@ class NewtonRaphsonSolver:
             else:
                 assert cached_J_ff is not None
                 du_free = self.backend.solve_linear(cached_J_ff, -r_free)
+
+            if not np.all(np.isfinite(du_free)):
+                self.last_info = NewtonInfo(
+                    converged=False,
+                    iterations=it,
+                    residual_norms=norms,
+                    jacobian_builds=jacobian_builds,
+                )
+                raise RuntimeError(
+                    f"Newton-Raphson aborted at iteration {it}: linear solve produced non-finite update."
+                )
+
+            # Machine-precision initial guess guard: if u0 is already at the exact root up to roundoff
+            du_norm = float(np.linalg.norm(du_free)) if du_free.size > 0 else 0.0
+            u_scale = max(float(np.linalg.norm(u[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
+            if du_norm <= 1e-14 * u_scale and res_norm <= self.atol:
+                u[free_dofs] += du_free
+                _emit_solver_log(
+                    f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
+                    f"(||du|| = {du_norm:.3e}) [converged]",
+                    self.verbose,
+                )
+                self.last_info = NewtonInfo(
+                    converged=True,
+                    iterations=it,
+                    residual_norms=norms,
+                    jacobian_builds=jacobian_builds,
+                )
+                return u
 
             alpha = 1.0
             if self.line_search:
@@ -279,7 +348,7 @@ class NewtonRaphsonSolver:
         final_rel = final_norm / ref_norm if ref_norm is not None else final_norm
         if callback is not None:
             callback(self.max_iter, final_norm, u)
-        converged = final_norm <= self.atol or (ref_norm is not None and final_norm <= self.rtol * ref_norm)
+        converged = _is_residual_converged(final_norm, ref_norm, self.atol, self.rtol, self.max_iter)
         status = "converged" if converged else "FAILED"
         _emit_solver_log(
             f"Newton iter {self.max_iter:3d}: ||R|| = {final_norm:.3e} "
@@ -373,7 +442,8 @@ class TransientSolver:
                 )
         if dt <= 0.0 or t_end <= t0:
             raise ValueError("Require dt > 0 and t_end > t0.")
-        n_steps = int(np.ceil((t_end - t0) / dt))
+        raw_steps = (t_end - t0) / dt
+        n_steps = max(1, int(np.ceil(raw_steps - 1e-12 * max(1.0, raw_steps))))
         actual_dt = (t_end - t0) / n_steps
 
         u_curr = np.array(u0, dtype=np.float64, copy=True)
@@ -422,6 +492,11 @@ class TransientSolver:
                     A, rhs, bcs=bcs, time=t_new, lifting=True
                 )
                 u_free = self.backend.solve_linear(A_ff, rhs_eff)
+                if not np.all(np.isfinite(u_free)):
+                    raise RuntimeError(
+                        f"TransientSolver step {step_idx} (t={t_new:.6g}) failed: "
+                        "linear solve produced non-finite values."
+                    )
                 u_next = self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
                 step_iterations.append(1)
                 step_residuals.append(float(np.linalg.norm(A_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0)
@@ -445,14 +520,27 @@ class TransientSolver:
                     g_free = G[free_dofs]
                     gnorm = float(np.linalg.norm(g_free))
                     newton_iters = it
+                    if not np.isfinite(gnorm):
+                        step_converged = False
+                        break
                     if ref_norm is None:
-                        ref_norm = max(gnorm, 1e-16)
-                    if gnorm <= self.atol or gnorm <= self.rtol * ref_norm:
+                        ref_norm = gnorm
+                    if _is_residual_converged(gnorm, ref_norm, self.atol, self.rtol, it):
                         step_converged = True
                         break
                     J_G = (inv_dt * M + theta * J_new).tocsr()
                     J_ff = J_G[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J_G
                     du_free = self.backend.solve_linear(J_ff, -g_free)
+                    if not np.all(np.isfinite(du_free)):
+                        gnorm = float("nan")
+                        step_converged = False
+                        break
+                    du_norm = float(np.linalg.norm(du_free)) if du_free.size > 0 else 0.0
+                    u_scale = max(float(np.linalg.norm(u_next[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
+                    if du_norm <= 1e-14 * u_scale and gnorm <= self.atol:
+                        u_next[free_dofs] += du_free
+                        step_converged = True
+                        break
                     alpha = 1.0
                     if self.line_search:
                         improved = False
@@ -476,7 +564,7 @@ class TransientSolver:
                             )
                     u_next[free_dofs] += alpha * du_free
 
-                if not step_converged:
+                if not step_converged and np.isfinite(gnorm):
                     R_final = self.assembler.assemble_residual(
                         u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
                     )
@@ -485,8 +573,8 @@ class TransientSolver:
                         G_final += (1.0 - theta) * R_old
                     gnorm = float(np.linalg.norm(G_final[free_dofs]))
                     newton_iters = self.max_newton_iter
-                    step_converged = gnorm <= self.atol or (
-                        ref_norm is not None and gnorm <= self.rtol * ref_norm
+                    step_converged = _is_residual_converged(
+                        gnorm, ref_norm, self.atol, self.rtol, self.max_newton_iter
                     )
 
                 step_iterations.append(newton_iters)

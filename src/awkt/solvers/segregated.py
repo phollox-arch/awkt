@@ -24,7 +24,11 @@ from numpy.typing import NDArray
 from awkt.assembly.assembler import Assembler
 from awkt.dof.fields import DirichletBC
 from awkt.solvers.backends import LinearBackend, SciPyBackend
-from awkt.solvers.problem import _check_pressure_nullspace_warning, _emit_solver_log
+from awkt.solvers.problem import (
+    _check_pressure_nullspace_warning,
+    _emit_solver_log,
+    _is_residual_converged,
+)
 
 
 @dataclass
@@ -196,20 +200,27 @@ class SegregatedCoupledSolver:
         for it in range(self.max_iter):
             R_full = self.assembler.assemble_residual(u=u, time=time)
             rnorm = float(np.linalg.norm(R_full[free_dofs]))
+            if not np.isfinite(rnorm):
+                history.append(rnorm)
+                self.last_info = SegregatedInfo(converged=False, iterations=it, residual_norms=history)
+                raise RuntimeError(
+                    f"SegregatedCoupledSolver aborted at iteration {it}: residual norm is non-finite ({rnorm})."
+                )
             if ref_norm is None:
-                ref_norm = max(rnorm, 1e-16)
+                ref_norm = rnorm
             history.append(rnorm)
             if callback is not None:
                 callback(it, rnorm, u)
 
-            if rnorm <= self.atol or rnorm <= self.rtol * ref_norm:
+            if _is_residual_converged(rnorm, ref_norm, self.atol, self.rtol, it):
                 converged = True
                 _emit_solver_log(
-                    f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e}) [converged]",
+                    f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / max(ref_norm, 1e-30):.3e}) [converged]",
                     self.verbose,
                 )
                 break
 
+            step_norm_sq = 0.0
             for grp, g_dofs, relax, p_dt, n_in in zip(
                 self.field_groups, group_dofs, self.relaxations, self.pseudo_dts, self.inner_iters
             ):
@@ -222,11 +233,22 @@ class SegregatedCoupledSolver:
                         J_gg = (J_gg + (1.0 / p_dt) * M_global[g_dofs, :][:, g_dofs]).tocsr()
                     r_g = R_cur[g_dofs]
                     du_g = self.backend.solve_linear(J_gg, -r_g)
+                    if not np.all(np.isfinite(du_g)):
+                        self.last_info = SegregatedInfo(converged=False, iterations=it, residual_norms=history)
+                        raise RuntimeError(
+                            f"SegregatedCoupledSolver aborted at iteration {it}: non-finite update in group {grp}."
+                        )
                     u[g_dofs] += relax * du_g
+                    step_norm_sq += float(np.dot(du_g, du_g))
                     self._apply_field_bounds(u, grp, free_mask)
 
+            u_scale = max(float(np.linalg.norm(u[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
+            if np.sqrt(step_norm_sq) <= 1e-14 * u_scale and rnorm <= self.atol:
+                converged = True
+                break
+
             _emit_solver_log(
-                f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / ref_norm:.3e})",
+                f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / max(ref_norm, 1e-30):.3e})",
                 self.verbose,
             )
 
@@ -235,7 +257,7 @@ class SegregatedCoupledSolver:
             rnorm = float(np.linalg.norm(R_final[free_dofs]))
             history.append(rnorm)
             assert ref_norm is not None
-            if rnorm <= self.atol or rnorm <= self.rtol * ref_norm:
+            if _is_residual_converged(rnorm, ref_norm, self.atol, self.rtol, self.max_iter):
                 converged = True
             else:
                 self.last_info = SegregatedInfo(converged=False, iterations=self.max_iter, residual_norms=history)

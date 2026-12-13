@@ -32,6 +32,7 @@ def _eval_boundary_param(
     prop_name: str,
     ctx: ElementEvalContext,
     n_comp: int,
+    default: Optional[float] = None,
 ) -> NDArray[np.float64]:
     """Evaluate a boundary parameter from inline value/callable or MaterialDB."""
     if inline_val is None:
@@ -42,6 +43,7 @@ def _eval_boundary_param(
             fields=ctx.field_values,
             coords=ctx.coords,
             time=ctx.time,
+            default=default,
         )
     elif callable(inline_val):
         raw = np.asarray(inline_val(ctx.coords, ctx.time), dtype=np.float64)
@@ -129,7 +131,7 @@ class RobinBCForm(WeakForm):
         field_name: str,
         domains: Sequence[TagIdentifier],
         h: Optional[BoundaryValue] = None,
-        u_inf: Optional[BoundaryValue] = 0.0,
+        u_inf: Optional[BoundaryValue] = None,
         n_components: int = 1,
         name: str = "robin",
         quadrature_order: Optional[int] = None,
@@ -141,7 +143,7 @@ class RobinBCForm(WeakForm):
             domains=domains,
             is_boundary=True,
             quadrature_order=quadrature_order,
-            requires_material=(h is None or u_inf is None),
+            requires_material=(h is None),
         )
         self.field_name = field_name
         self.h = h
@@ -151,7 +153,7 @@ class RobinBCForm(WeakForm):
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Integrate ``N^T * h * (u - u_inf)`` over boundary elements."""
         h_val = _eval_boundary_param(self.h, "h", ctx, n_comp=self.n_components)
-        u_inf_val = _eval_boundary_param(self.u_inf, "u_inf", ctx, n_comp=self.n_components)
+        u_inf_val = _eval_boundary_param(self.u_inf, "u_inf", ctx, n_comp=self.n_components, default=0.0)
         u = ctx.field_values[self.field_name]
         if self.n_components == 1:
             return np.einsum("qa,eq,eq->ea", ctx.N, h_val * (u - u_inf_val), ctx.jxw)

@@ -148,14 +148,28 @@ class SciPyBackend(LinearBackend):
             # For small matrices or k >= n - 1, dense generalized symmetric solver is exact & safe
             if n <= 128 or k >= n - 1:
                 evals, evecs = la.eigh(K.toarray(), M.toarray())
-                idx = np.argsort(np.real(evals))[:k]
-                return np.real(evals[idx]), np.real(evecs[:, idx])
+                evals = np.asarray(np.real(evals), dtype=np.float64)
+                evecs = np.asarray(np.real(evecs), dtype=np.float64)
+                if sigma is not None:
+                    sig_r = float(np.real(sigma))
+                    nearest = np.argsort(np.abs(evals - sig_r))[:k]
+                    idx = nearest[np.argsort(evals[nearest])]
+                else:
+                    idx = np.argsort(evals)[:k]
+                return evals[idx], evecs[:, idx]
 
             # Symmetrize numerically before eigsh
             K_sym = 0.5 * (K + K.T)
             M_sym = 0.5 * (M + M.T)
-            sigma_r = float(np.real(sigma)) if sigma is not None else None
-            evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, sigma=sigma_r, which="LM")
+            if sigma is not None:
+                sigma_r = float(np.real(sigma))
+                evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, sigma=sigma_r, which="LM")
+            else:
+                # Match dense/PETSc convention: return k smallest eigenvalues
+                try:
+                    evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, sigma=0.0, which="LM")
+                except (RuntimeError, spla.ArpackError):
+                    evals, evecs = spla.eigsh(K_sym, k=k, M=M_sym, which="SA")
             idx = np.argsort(evals)
             return np.asarray(evals[idx], dtype=np.float64), np.asarray(evecs[:, idx], dtype=np.float64)
 

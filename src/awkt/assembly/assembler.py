@@ -242,8 +242,14 @@ class Assembler:
             else:
                 target_dim = max(0, topo_dim - 1) if wf.is_boundary else topo_dim
             matches = geometry.get_element_indices(wf.domains, ref_dim=target_dim)
-            if not matches and wf.is_boundary:
-                matches = geometry.get_element_indices(wf.domains, ref_dim=None)
+            if not matches and wf.is_boundary and target_dim > 0:
+                # Allow named lower-dimensional boundary groups (e.g. 0D point loads),
+                # but never fall back to volume elements (ref_dim == topo_dim).
+                if all(isinstance(d, str) for d in wf.domains):
+                    cand = geometry.get_element_indices(wf.domains, ref_dim=None)
+                    matches = [
+                        (bi, eids) for bi, eids in cand if geometry.blocks[bi].ref_dim < topo_dim
+                    ]
             if not matches:
                 raise ValueError(
                     f"WeakForm '{wf.name}' found no matching elements for domains {wf.domains} "
@@ -268,7 +274,7 @@ class Assembler:
                         dtype=np.int64,
                     )
 
-                    mat = self._resolve_material(wf, int(tag_id))
+                    mat = self._resolve_material(wf, int(tag_id), ref_dim=blk.ref_dim)
 
                     ref_elem = get_reference_element(blk.cell_type)
                     q_order = wf.quadrature_order if wf.quadrature_order is not None else ref_elem.default_quadrature_order
@@ -432,12 +438,14 @@ class Assembler:
                 )
             )
 
-    def _resolve_material(self, wf: WeakForm, tag_id: int) -> Material:
+    def _resolve_material(
+        self, wf: WeakForm, tag_id: int, ref_dim: Optional[int] = None
+    ) -> Material:
         """Resolve material for ``(tag_id, wf)``, falling back if ``requires_material=False``."""
         if wf.requires_material:
-            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry)
+            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry, ref_dim=ref_dim)
         try:
-            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry)
+            return self.material_db.resolve(int(tag_id), wf, geometry=self.geometry, ref_dim=ref_dim)
         except KeyError:
             return Material(name="__inline__")
 

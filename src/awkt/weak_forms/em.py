@@ -257,7 +257,7 @@ class Magnetostatics2DForm(WeakForm):
         return nu, dnu_dBsq, J_z, M_vec
 
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute residual ``int [nu grad(Az).grad(N_a) - J_z N_a - (M_y dN_a/dx - M_x dN_a/dy)] dOmega``."""
+        """Compute residual ``int [nu grad(Az).grad(N_a) - J_z N_a - (M_x dN_a/dy - M_y dN_a/dx)] dOmega``."""
         if ctx.grad_N is None or ctx.spatial_dim != 2:
             raise ValueError("Magnetostatics2DForm requires 2D volume gradients grad_N.")
         grad_Az = ctx.field_gradients[self.field_name]
@@ -266,9 +266,9 @@ class Magnetostatics2DForm(WeakForm):
 
         r_int = np.einsum("eq,eqad,eqd,eq->ea", nu, ctx.grad_N, grad_Az, ctx.jxw)
         r_j = np.einsum("qa,eq,eq->ea", ctx.N, J_z, ctx.jxw)
-        # int (curl M)_z N_a = int (M_y dN_a/dx - M_x dN_a/dy)
-        r_m = np.einsum("eq,eqa,eq->ea", M_vec[:, :, 1], ctx.grad_N[:, :, :, 0], ctx.jxw) - np.einsum(
-            "eq,eqa,eq->ea", M_vec[:, :, 0], ctx.grad_N[:, :, :, 1], ctx.jxw
+        # int M . curl(N_a z_hat) dOmega = int (M_x dN_a/dy - M_y dN_a/dx) dOmega
+        r_m = np.einsum("eq,eqa,eq->ea", M_vec[:, :, 0], ctx.grad_N[:, :, :, 1], ctx.jxw) - np.einsum(
+            "eq,eqa,eq->ea", M_vec[:, :, 1], ctx.grad_N[:, :, :, 0], ctx.jxw
         )
         return r_int - r_j - r_m
 

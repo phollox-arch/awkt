@@ -380,10 +380,9 @@ def extract_boundary_facets(
 
     bnd_matches = geometry.get_element_indices(boundary_domains, ref_dim=bdim)
     if not bnd_matches:
-        bnd_matches = geometry.get_element_indices(boundary_domains, ref_dim=None)
-    if not bnd_matches:
         raise ValueError(
-            f"Boundary facet WeakForm found no boundary elements for domains {boundary_domains}."
+            f"Boundary facet WeakForm found no boundary elements for domains {boundary_domains} "
+            f"(expected ref_dim={bdim})."
         )
 
     # Group boundary facets by (blk_L, tag_L)
