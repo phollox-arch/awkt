@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 245" width="740" height="245" font-family="system-ui, -apple-system, sans-serif">
+  <rect width="740" height="245" fill="#ffffff" fill-opacity="0.75" rx="6"/>
+  <style>
+    .title { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+    .label { font-size: 11px; fill: #334155; }
+    .dim { font-size: 10px; fill: #475569; }
+    .axis { stroke: #64748b; stroke-width: 1.3; }
+    .wall { stroke: #1e293b; stroke-width: 2; fill: none; }
+  </style>
+
+  <!-- Panel 1: Complex lambda-plane (Hopf vs Pitchfork) -->
+  <text x="180" y="22" text-anchor="middle" class="title">Global Spectrum: Re(λ) Crossing</text>
+  <!-- Stable / Unstable shading -->
+  <rect x="35" y="38" width="145" height="155" fill="#f0fdf4"/>
+  <rect x="180" y="38" width="145" height="155" fill="#fef2f2"/>
+  <line x1="35" y1="115" x2="325" y2="115" class="axis"/>
+  <line x1="180" y1="38" x2="180" y2="193" stroke="#1e293b" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <text x="108" y="54" text-anchor="middle" class="dim" fill="#15803d">Stable: Re(λ) &lt; 0</text>
+  <text x="252" y="54" text-anchor="middle" class="dim" fill="#b91c1c">Unstable: Re(λ) &gt; 0</text>
+  <text x="322" y="130" text-anchor="end" class="dim">Re(λ)</text>
+  <text x="186" y="48" class="dim">Im(λ)</text>
+
+  <!-- Hopf pair crossing -->
+  <line x1="115" y1="74" x2="225" y2="70" stroke="#0284c7" stroke-width="1.5"/>
+  <line x1="115" y1="156" x2="225" y2="160" stroke="#0284c7" stroke-width="1.5"/>
+  <circle cx="115" cy="74" r="3.5" fill="#0284c7"/>
+  <circle cx="225" cy="70" r="4" fill="#dc2626"/>
+  <circle cx="115" cy="156" r="3.5" fill="#0284c7"/>
+  <circle cx="225" cy="160" r="4" fill="#dc2626"/>
+  <text x="233" y="74" class="dim" fill="#0284c7">Hopf (Im ≠ 0)</text>
+  <text x="233" y="86" class="dim">Cylinder wake</text>
+
+  <!-- Pitchfork real crossing -->
+  <line x1="95" y1="115" x2="235" y2="115" stroke="#d97706" stroke-width="2"/>
+  <circle cx="95" cy="115" r="3.5" fill="#d97706"/>
+  <circle cx="235" cy="115" r="4" fill="#dc2626"/>
+  <text x="235" y="106" text-anchor="middle" class="dim" fill="#b45309">Pitchfork (Im = 0)</text>
+  <text x="180" y="218" text-anchor="middle" class="dim">(-J(u₀)) φ = λ M φ</text>
+
+  <!-- Panel 2: 3D Taylor-Couette (r, z) meridional slice -->
+  <text x="545" y="22" text-anchor="middle" class="title">3D Taylor–Couette Annulus (r–z Slice)</text>
+  <!-- Centerline z-axis -->
+  <line x1="425" y1="38" x2="425" y2="205" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="6 3 1.5 3"/>
+  <text x="418" y="48" text-anchor="end" class="dim">z-axis</text>
+  <!-- Rotating inner cylinder wall -->
+  <rect x="465" y="45" width="16" height="145" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.5"/>
+  <!-- Fluid gap: x=481..561 (width 80), y=45..190 -->
+  <rect x="481" y="45" width="80" height="145" fill="#f0f9ff" stroke="none"/>
+  <line x1="481" y1="45" x2="481" y2="190" stroke="#dc2626" stroke-width="2.2"/>
+  <line x1="561" y1="45" x2="561" y2="190" class="wall"/>
+  <!-- Free-slip endcaps -->
+  <line x1="481" y1="45" x2="561" y2="45" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <line x1="481" y1="190" x2="561" y2="190" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+  <!-- Stacked counter-rotating Taylor vortex cells -->
+  <ellipse cx="521" cy="69" rx="28" ry="18" fill="none" stroke="#0284c7" stroke-width="1.5"/>
+  <ellipse cx="521" cy="117" rx="28" ry="18" fill="none" stroke="#dc2626" stroke-width="1.5"/>
+  <ellipse cx="521" cy="165" rx="28" ry="18" fill="none" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="521" y="73" text-anchor="middle" class="dim" fill="#0284c7">CW</text>
+  <text x="521" y="121" text-anchor="middle" class="dim" fill="#dc2626">CCW</text>
+  <text x="521" y="169" text-anchor="middle" class="dim" fill="#0284c7">CW</text>
+
+  <!-- Labels -->
+  <text x="572" y="88" class="label">outer_wall (R_o = 0.06 m)</text>
+  <text x="572" y="103" class="dim">stationary: v = 0</text>
+  <text x="572" y="132" class="label" fill="#dc2626">inner_wall (R_i = 0.05 m)</text>
+  <text x="572" y="147" class="dim">rotating: v = ω × r</text>
+  <text x="572" y="176" class="dim">caps: free-slip (v_z = 0)</text>
+  <text x="521" y="218" text-anchor="middle" class="dim">Gap d = 0.01 m, Height H = 0.08 m (H/d = 8)</text>
+</svg>

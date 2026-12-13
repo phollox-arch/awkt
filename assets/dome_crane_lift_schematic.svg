@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" width="760" height="270" font-family="system-ui, -apple-system, sans-serif">
-  <rect width="760" height="270" fill="#ffffff" rx="6"/>
+  <rect width="760" height="270" fill="#ffffff" fill-opacity="0.75" rx="6"/>
   <style>
     .title { font-size: 13px; font-weight: 600; fill: #1e293b; }
     .label { font-size: 11px; fill: #334155; }

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 265" width="740" height="265" font-family="system-ui, -apple-system, sans-serif">
+  <rect width="740" height="265" fill="#ffffff" fill-opacity="0.75" rx="6"/>
+  <style>
+    .title { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+    .label { font-size: 11px; fill: #334155; }
+    .dim { font-size: 10px; fill: #475569; }
+    .pipe-bad { stroke: #dc2626; stroke-width: 5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .pipe-ok { stroke: #0284c7; stroke-width: 5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .pipe-def { stroke: #93c5fd; stroke-width: 2.2; fill: none; stroke-dasharray: 5 3; }
+    .anchor { fill: #475569; }
+  </style>
+
+  <!-- Case 1: Straight blocked pipe -->
+  <text x="370" y="22" text-anchor="middle" class="title">Case 1 — Straight Clamped Pipe (L = 20 m, ΔT = +120 K, P = 4 MPa)</text>
+  <rect x="92" y="42" width="10" height="28" class="anchor"/>
+  <rect x="638" y="42" width="10" height="28" class="anchor"/>
+  <line x1="102" y1="56" x2="638" y2="56" class="pipe-bad"/>
+  <text x="84" y="60" text-anchor="end" class="label" font-weight="600">Anchor A</text>
+  <text x="656" y="60" class="label" font-weight="600">Anchor B</text>
+  <text x="370" y="83" text-anchor="middle" class="dim" fill="#b91c1c">Blocked ΔL = 28.8 mm  →  σ_axial = −288 MPa, σ_vm = 292.7 MPa (SF = 0.82 → YIELDS)</text>
+
+  <line x1="40" y1="100" x2="700" y2="100" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- Case 2: U-shaped thermal expansion loop -->
+  <text x="370" y="122" text-anchor="middle" class="title">Case 2 — U-Shaped Thermal Expansion Loop (W = 5.0 m, H = 3.5 m)</text>
+  <rect x="92" y="206" width="10" height="28" class="anchor"/>
+  <rect x="638" y="206" width="10" height="28" class="anchor"/>
+
+  <!-- Deformed exaggerated shape (dashed) -->
+  <path d="M 102 220 L 298 220 L 292 146 L 448 146 L 442 220 L 638 220" class="pipe-def"/>
+  <!-- Undeformed U-loop -->
+  <path d="M 102 220 L 285 220 L 285 150 L 455 150 L 455 220 L 638 220" class="pipe-ok"/>
+
+  <text x="84" y="224" text-anchor="end" class="label" font-weight="600">Anchor A</text>
+  <text x="656" y="224" class="label" font-weight="600">Anchor B</text>
+  <text x="370" y="141" text-anchor="middle" class="dim" font-weight="600">W = 5.0 m</text>
+  <text x="466" y="188" class="dim" font-weight="600">H = 3.5 m</text>
+  <text x="466" y="201" class="dim">(legs flex sideways)</text>
+
+  <!-- Inward expansion arrows -->
+  <line x1="175" y1="234" x2="235" y2="234" stroke="#0284c7" stroke-width="1.4"/>
+  <polygon points="240,234 233,230.5 233,237.5" fill="#0284c7"/>
+  <text x="205" y="248" text-anchor="middle" class="dim">ΔL/2 = 14.4 mm</text>
+
+  <line x1="565" y1="234" x2="505" y2="234" stroke="#0284c7" stroke-width="1.4"/>
+  <polygon points="500,234 507,230.5 507,237.5" fill="#0284c7"/>
+  <text x="535" y="248" text-anchor="middle" class="dim">ΔL/2 = 14.4 mm</text>
+
+  <text x="370" y="255" text-anchor="middle" class="dim" fill="#0369a1">σ_axial ≈ 0 MPa, σ_bend = 20.3 MPa, σ_vm = 45.4 MPa (SF = 5.29 → SAFE)</text>
+</svg>

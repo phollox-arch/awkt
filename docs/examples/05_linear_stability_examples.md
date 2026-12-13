@@ -1,12 +1,16 @@
 # Linear Stability Analysis (LSA) Examples
 
-Hydrodynamic **Linear Stability Analysis (`EigenSolver.solve_stability`)** detects the exact critical parameter (`Re_c` or `Ta_c`) where a steady laminar Navier–Stokes base flow `u_0` loses stability to infinitesimal perturbations `u(t) = u_0 + ε φ exp(λ t)`:
+## Engineering Background
+
+A steady nonlinear Newton solver can converge smoothly onto a mathematically valid laminar Navier–Stokes solution (`R(u_0) = 0`) even far above the Reynolds or Taylor number where that flow becomes physically unstable in nature. Global **Linear Stability Analysis (`EigenSolver.solve_stability`)** ([*Theofilis, 2011*](../references.md#theofilis-2011)) linearizes the discrete Navier–Stokes operator around `u_0` to find the critical onset (`Re_c` or `Ta_c`) where infinitesimal perturbations `u(t) = u_0 + ε φ exp(λ t)` stop decaying and begin to grow:
 
 `(-J(u_0)) φ = λ M φ`
 
 - **`Re(λ_crit) < 0`**: perturbations decay back to the steady branch (linearly stable).
 - **`Re(λ_crit) > 0` with `Im(λ_crit) = 0`**: steady **pitchfork bifurcation** leading to a new stationary secondary flow (such as toroidal [*Taylor, 1923*](../references.md#taylor-1923) **Taylor–Couette** vortices).
 - **`Re(λ_crit) > 0` with `Im(λ_crit) ≠ 0`**: oscillatory **Hopf bifurcation** leading to periodic vortex shedding (`f = |Im(λ)| / (2π)`).
+
+![Linear stability complex spectrum and 3D Taylor-Couette meridional rolls schematic](../../assets/linear_stability_schematic.svg)
 
 Both examples check upfront for optional **`matplotlib`** (`pip install matplotlib` in your `.venv`) before starting the sweep, without making `matplotlib` a core package dependency of `awkt`. Each results directory also includes a generated **`NOTES.md`** file explaining every output file.
 

@@ -4,9 +4,13 @@ This guide covers AWKT's turbulence worked examples using [`LESNavierStokesForm`
 
 > **Laminar vs. Turbulent Scripts**: Earlier fluid scripts in [04 — Navier–Stokes Examples](./04_navier_stokes_examples.md) and [05 — Linear Stability Analysis](./05_linear_stability_examples.md) target low-to-moderate Reynolds laminar regimes. High-Reynolds flows require subgrid-scale (LES) or Reynolds-averaged (RANS) eddy-viscosity closures to stabilize and model unresolved turbulent transport.
 
+![3D Taylor-Green WALE LES and High-Re Backward-Facing Step RANS schematics](../../assets/turbulence_bfs_schematic.svg)
+
 ---
 
 ## 1. 3D Taylor–Green Vortex Breakdown (WALE LES)
+
+**Engineering Background**: The 3D Taylor–Green vortex ([*Taylor & Green, 1937*](../references.md#taylor-and-green-1937)) starts from a smooth, purely 2D analytical vortex array in a cube; nonlinear vortex stretching rapidly transfers kinetic energy to smaller 3D scales (`v_z ≠ 0`), making it the canonical benchmark for verifying that a Large-Eddy Simulation (LES) subgrid-scale model like WALE ([*Nicoud & Ducros, 1999*](../references.md#nicoud-and-ducros-1999)) remains inactive in pure shear yet supplies physical dissipation during 3D breakdown.
 
 - **Script**: [`examples/les_taylor_green_3d.py`](../../examples/les_taylor_green_3d.py)
 - **Geometry & Mesh**: Structured `8×8×8` `hex8` cube `[0, π]³` (512 hexahedra, 729 nodes) with free-slip symmetry conditions (`v · n = 0`) on all six faces and a pressure reference pin `p = 0` Pa at `(0, 0, 0)`.
@@ -22,6 +26,8 @@ python examples/les_taylor_green_3d.py
 ---
 
 ## 2. High-Reynolds Backward-Facing Step Flow (`Re_Dh = 20,000` RANS)
+
+**Engineering Background**: Separated turbulent flow over a backward-facing step ([*Driver & Seegmiller, 1985*](../references.md#driver-and-seegmiller-1985)) is a classic validation case for Reynolds-Averaged Navier–Stokes (RANS) turbulence models because it combines an attached inlet boundary layer, sharp corner separation, a free shear layer, recirculation, and reattachment. This example directly compares a **wall-resolved** Spalart–Allmaras solve (clustering elements down to the viscous sublayer) against a **Reichardt wall-law** solve on a coarse uniform grid—demonstrating the accuracy–cost tradeoff used in industrial CFD.
 
 - **Script**: [`examples/turbulent_bfs_rans.py`](../../examples/turbulent_bfs_rans.py)
 - **Domain & Operating Point**:

@@ -8,6 +8,8 @@
 
 ## 1. 2D Steel Cantilever Stress Analysis (`bracket_stress_analysis.py`)
 
+**Engineering Background**: Cantilever brackets and lugs transfer transverse shear loads into heavy bending stresses at the clamped root. Evaluating this problem with quadratic `quad9` plane-stress elements ([*Hughes, 2000*](../references.md#hughes-2000)) verifies both bending deflection against Timoshenko beam theory and consistent `L²`-projected Cauchy, principal, and von Mises stress recovery (`compute_stress_strain`).
+
 - **Domain & Mesh**: `[0, 1.0] x [0, 0.2]` m quadratic `quad9` plate (`20 x 6` elements) clamped at `clamped` (`x = 0`) with downward shear traction `[0, -2.0e6]` Pa at `tip` (`x = 1.0`).
 - **Physics & Recovery**: `LinearElasticityForm("u", domains=("steel_plate",), plane_stress=True)` with `MaterialDB.with_defaults(["steel"])` followed by `compute_stress_strain(...)` to recover L2-projected nodal `strain`, `stress`, `von_mises`, and `principal_stresses`.
 
@@ -23,6 +25,8 @@ Observed output:
 ---
 
 ## 2. 3D Pressurized Pipe & 3D Mindlin Shell (`beam_pipe_shell_structures.py`)
+
+**Engineering Background**: Slender industrial pipelines and thin structural plates have aspect ratios that make 3D solid meshing prohibitively expensive. Reduced-dimensional manifold elements—1D 6-DOF Timoshenko beams ([*Timoshenko, 1921*](../references.md#timoshenko-1921); [*Cowper, 1966*](../references.md#cowper-1966)) and 2D 6-DOF Mindlin–Reissner shells ([*Reissner, 1945*](../references.md#reissner-1945); [*Mindlin, 1951*](../references.md#mindlin-1951))—capture bending, transverse shear, torsion, and internal-pressure hoop stresses directly on 1D/2D meshes embedded in 3D space.
 
 Runs two structural manifold simulations on reduced-dimensional geometries (`manifold_dim = 1` and `manifold_dim = 2` embedded in 3D):
 
@@ -70,7 +74,7 @@ Writes `dome_rim_3.vtu`, `dome_rim_5.vtu`, `dome_ring_3.vtu`, and `dome_ring_5.v
 
 ## 4. 2D Planar Pratt Truss (`planar_truss_beam.py`)
 
-Demonstrates 2D `TimoshenkoBeamForm` elements (`[u_x, u_y, θ_z]`) with continuous welded steel joints and cross-section stress recovery via `compute_beam_stresses`.
+**Engineering Background**: The Pratt truss—patented in 1844 for bridge spans—arranges diagonal web members sloping downward toward midspan so that gravity deck loads place the longer diagonals in pure tension (avoiding buckling) while shorter vertical posts and the top chord carry compression. Modeling the truss with continuous welded 2D `TimoshenkoBeamForm` elements (`[u_x, u_y, θ_z]`) captures both primary truss axial forces and secondary joint-bending moments from the distributed deck load.
 
 ### Problem Setup
 - **Geometry**: 6-bay planar Pratt bridge truss (`L = 12.0` m total span, `2.0` m bays, height `H = 2.0` m), discretized into 89 nodes with 4 `line2` elements per member so bending moment distributions along loaded chords are clearly resolved.
@@ -99,20 +103,11 @@ Writes `planar_truss_beam.vtu` (with `displacement`, `rotation_z`, `axial_force`
 
 ## 5. Pressurized Pipe Thermal Stress & U-Loop Sizing (`pipe_thermal_expansion_loop.py`)
 
+**Engineering Background**: High-temperature steam and process pipelines anchored between rigid equipment nozzles cannot expand freely when heated. Without geometric flexibility, blocked thermal strain (`ε = -α ΔT`) generates huge compressive axial stresses that quickly exceed yield or buckle the line. Piping engineers insert U-shaped expansion loops so that axial growth is absorbed harmlessly as gentle transverse bending in the vertical loop legs.
+
 Models a pressurized DN150 Schedule 40 carbon-steel pipe (`OD = 0.1683` m, `t = 7.11` mm, `P = 4.0` MPa, yield strength `σ_y = 240` MPa, `E = 200` GPa, `α = 12 × 10^-6` K^-1) clamped rigidly at both anchors `A = (0, 0, 0)` and `B = (20, 0, 0)` (`L = 20.0` m) and heated by `ΔT = +120` K.
 
-```text
-Case 1 — Straight pipe (rigidly blocked expansion):
-  Anchor A [fixed] ================ L = 20 m ================> [fixed] Anchor B
-                    <--- ΔL = 28.8 mm wants to push out --->
-
-Case 2 — U-shaped thermal expansion loop:
-                        +--- W = 5 m ---+
-                        |               |  H = 3.5 m
-                        |               |  (legs bend sideways
-  Anchor A [fixed] -----+               +----- [fixed] Anchor B
-                    -> ΔL/2           <- ΔL/2
-```
+![Pressurized pipe thermal expansion loop schematic](../../assets/pipe_expansion_loop_schematic.svg)
 
 ### How to Size a Thermal Expansion Loop (Simple Intuition)
 

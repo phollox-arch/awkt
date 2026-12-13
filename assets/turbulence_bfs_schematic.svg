@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 245" width="740" height="245" font-family="system-ui, -apple-system, sans-serif">
+  <rect width="740" height="245" fill="#ffffff" fill-opacity="0.75" rx="6"/>
+  <style>
+    .title { font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+    .label { font-size: 11px; fill: #334155; }
+    .dim { font-size: 10px; fill: #475569; }
+    .wall { stroke: #1e293b; stroke-width: 2; fill: none; }
+  </style>
+
+  <!-- Panel 1: 3D Taylor-Green Vortex WALE LES -->
+  <text x="130" y="22" text-anchor="middle" class="title">1. 3D Taylor–Green (WALE LES)</text>
+  <!-- Cube [0, pi]^3 -->
+  <polygon points="65,65 165,65 195,45 95,45" fill="#e0f2fe" stroke="#1e293b" stroke-width="1.5"/>
+  <polygon points="65,65 165,65 165,165 65,165" fill="#f0f9ff" stroke="#1e293b" stroke-width="1.5"/>
+  <polygon points="165,65 195,45 195,145 165,165" fill="#bae6fd" stroke="#1e293b" stroke-width="1.5"/>
+  <!-- Swirling eddy indicator -->
+  <ellipse cx="115" cy="115" rx="30" ry="22" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="4 2"/>
+  <path d="M 95 115 Q 115 90 135 115 Q 115 140 95 115" fill="none" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="130" y="186" text-anchor="middle" class="dim">[0, π]³ cube (8×8×8 hex8), Re = 1000</text>
+  <text x="130" y="201" text-anchor="middle" class="dim">Free-slip symmetry, WALE c_w = 0.325</text>
+
+  <!-- Panel 2: High-Re Backward-Facing Step RANS -->
+  <text x="495" y="22" text-anchor="middle" class="title">2. Turbulent Backward-Facing Step (Re_Dh = 20,000, SA RANS)</text>
+  <polygon points="275,60 705,60 705,165 365,165 365,112 275,112" fill="#f8fafc"/>
+  <!-- Graded boundary layer shading -->
+  <rect x="275" y="60" width="430" height="10" fill="#dbeafe"/>
+  <rect x="365" y="155" width="340" height="10" fill="#dbeafe"/>
+  <path d="M 275 60 L 705 60" class="wall"/>
+  <path d="M 275 112 L 365 112 L 365 165 L 705 165" class="wall"/>
+  <!-- 1/7th turbulent inflow profile -->
+  <path d="M 275 60 Q 305 68 305 86 Q 305 104 275 112" fill="none" stroke="#0284c7" stroke-width="1.8"/>
+  <!-- Outlet -->
+  <line x1="705" y1="60" x2="705" y2="165" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+  <!-- Shear layer & recirculation bubble -->
+  <path d="M 365 112 C 445 112, 505 135, 565 165" fill="none" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="5 3"/>
+  <ellipse cx="445" cy="142" rx="46" ry="15" fill="none" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <circle cx="565" cy="165" r="4" fill="#dc2626"/>
+  <text x="565" y="182" text-anchor="middle" class="dim" fill="#b91c1c">Reattachment x_r</text>
+
+  <!-- Dimensions -->
+  <text x="320" y="128" text-anchor="middle" class="dim">s = 0.5 m</text>
+  <text x="495" y="201" text-anchor="middle" class="dim">Wall-resolved (tanh-clustered, x_r/s = 8.95) vs. Reichardt Wall-Law (uniform, y_wall = 0.025 m, x_r/s = 10.61)</text>
+  <text x="495" y="218" text-anchor="middle" class="dim">Exact point-to-segment wall distance d_w  |  Segregated warm-start + Newton continuation</text>
+</svg>

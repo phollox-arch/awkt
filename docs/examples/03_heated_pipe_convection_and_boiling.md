@@ -1,5 +1,11 @@
 # Heated 2D Pipe: Single-Phase Convection–Diffusion to CoolProp Boiling
 
+## Engineering Background
+
+Boiler tubes, nuclear fuel channels, and heat-exchanger evaporators heat subcooled liquid past saturation into a two-phase steam–water mixture and eventually superheated vapor. Because water's density drops by more than three orders of magnitude across the 1 atm boiling dome while temperature stays pinned at `T_sat = 373.15 K`, standard temperature-based constant-property models break down once boiling begins. This three-step progression builds from single-phase scalar convection–diffusion up to a coupled low-Mach variable-density Navier–Stokes boiling solver ([*Majda & Sethian, 1985*](../references.md#majda-and-sethian-1985)) backed by real `Water` equations of state from `CoolProp` ([*Bell, Wronski, Quoilin, & Lemort, 2014*](../references.md#bell-wronski-quoilin-and-lemort-2014)).
+
+![Heated 2D pipe progression schematic showing subcooled, boiling, and superheated vapor zones](../../assets/heated_pipe_boiling_schematic.svg)
+
 This progression showcases AWKT thermal and thermo-fluid transport on **the exact same 2D straight rectangular pipe** (`[0, 2.0] x [0, 0.1]` m, structured `quad4` mesh built by `build_heated_pipe_mesh` in [`pipe_convection_diffusion.py`](../../examples/pipe_convection_diffusion.py)) subjected to a sinusoidal wall heat flux `q''(x) = q_0 sin²(π x / L)` along `bottom` and `top`:
 
 1. [`pipe_convection_diffusion.py`](../../examples/pipe_convection_diffusion.py) — **Single-Phase Convection–Diffusion with Constant Properties** (`ConvectionDiffusionForm`, thermal solve only on a known velocity field).

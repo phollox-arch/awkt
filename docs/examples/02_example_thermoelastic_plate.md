@@ -1,6 +1,12 @@
 # Example: Coupled Thermo-Elastic Plate (`thermoelastic_plate.py`)
 
-This example demonstrates a monolithic nonlinear coupled thermo-elasticity simulation on a two-material 2D plate using [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
+This example demonstrates a monolithic nonlinear coupled thermo-elasticity simulation on a bonded two-material 2D plate using [`examples/thermoelastic_plate.py`](../../examples/thermoelastic_plate.py).
+
+## Engineering Background
+
+Dissimilar-metal joints—such as steel structural supports bonded to high-conductivity aluminum heat spreaders or electronic power-module substrates—experience both non-uniform temperature fields and differential thermal expansion (`α_Al ≈ 1.9 α_steel`). When one side generates strong volumetric heat while the opposite face is clamped and cooled, thermal strain mismatch drives bending and shear stresses across the material interface. Solving heat conduction and linear elasticity monolithically ([*Belytschko, Liu, & Moran, 2000*](../references.md#belytschko-liu-and-moran-2000); [*Hughes, 2000*](../references.md#hughes-2000)) captures the temperature-dependent conductivity `k(T)` and exact `u–T` Newton coupling in a single solve.
+
+![Bonded bi-material thermo-elastic plate schematic](../../assets/thermoelastic_plate_schematic.svg)
 
 ## Geometry & Mesh
 
