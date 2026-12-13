@@ -131,6 +131,10 @@ def _triangle_quadrature(min_order: int) -> QuadratureRule:
         wts = np.array([w1, w1, w1, w2, w2, w2], dtype=np.float64)
         return QuadratureRule(points=pts, weights=wts, order=4)
 
+    if min_order > 5:
+        raise ValueError(
+            f"Triangular simplex quadrature is implemented up to order 5, got min_order={min_order}."
+        )
     # 7-point Radon/Dunavant rule (degree 5, all positive weights)
     a1 = 0.059715871789770
     b1 = 0.470142064105115
@@ -177,14 +181,11 @@ def _tet_quadrature(min_order: int) -> QuadratureRule:
         wts = np.full(4, 1.0 / 24.0, dtype=np.float64)
         return QuadratureRule(points=pts, weights=wts, order=2)
 
-    # 15-point symmetric rule (degree 5, all positive weights; Keast / Zienkiewicz)
-    # Orbit 1: centroid (1 pt)
-    c0 = [0.25, 0.25, 0.25]
-    w0 = 0.030283678097089186
-    # Orbit 2: (a, b, b, b) -> 4 pts
-    a1 = 0.0
-    b1 = 1.0 / 3.0
-    # Wait: use strictly interior 14-point positive-weight rule (degree 4, Shunn-Ham / Yu)
+    if min_order > 5:
+        raise ValueError(
+            f"Tetrahedral simplex quadrature is implemented up to order 5, got min_order={min_order}."
+        )
+    # Strictly interior 14-point positive-weight symmetric rule (exact to degree 5, Shunn-Ham / Yu)
     # Orbit A (4 pts): (a, a, a, 1-3a)
     aA = 0.3108859192633006
     bA = 1.0 - 3.0 * aA
@@ -217,9 +218,7 @@ def _tet_quadrature(min_order: int) -> QuadratureRule:
         dtype=np.float64,
     )
     wts = np.array([wA] * 4 + [wB] * 4 + [wC] * 6, dtype=np.float64)
-    # Note: 4*wA + 4*wB + 6*wC == 1/6
-    _ = (c0, w0, a1, b1)
-    return QuadratureRule(points=pts, weights=wts, order=4)
+    return QuadratureRule(points=pts, weights=wts, order=5)
 
 
 def get_quadrature(cell_type: str, min_order: int = 2) -> QuadratureRule:

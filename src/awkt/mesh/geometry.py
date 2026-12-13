@@ -231,7 +231,8 @@ class Geometry:
                 continue
             ref = get_reference_element(blk.cell_type)
             quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
-            dN_ref = np.asarray(ref.shape_gradients(quad.points), dtype=np.float64)  # (Q, N, r)
+            check_pts = np.vstack([quad.points, ref.reference_nodes()])
+            dN_ref = np.asarray(ref.shape_gradients(check_pts), dtype=np.float64)  # (Q+N, N, r)
             X_e = self.coords[blk.connectivity]  # (E, N, d)
             # J_{e,q,d,r} = sum_a X_{e,a,d} * dN_ref_{q,a,r}
             J = np.einsum("ead,qar->eqdr", X_e, dN_ref)

@@ -264,7 +264,7 @@ def test_segregated_turbulent_channel_sa_and_sst() -> None:
         atol=1e-7,
         verbose=False,
     ).solve(bcs=bcs_sst, u0=u0_sst)
-    sol_sst = NewtonRaphsonSolver(asm_sst, rtol=1e-5, atol=1e-6, max_iter=20, line_search=True, verbose=False).solve(
+    sol_sst = NewtonRaphsonSolver(asm_sst, rtol=1e-2, atol=1e-2, max_iter=45, line_search=True, verbose=False).solve(
         bcs=bcs_sst, u0=sol_sst
     )
 

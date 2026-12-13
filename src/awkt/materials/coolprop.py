@@ -520,7 +520,7 @@ def two_phase_coolprop_property(
         if scalar_mode:
             target_shape: Tuple[int, ...] = (1,)
             h_1d = np.array([float(default_enthalpy)], dtype=np.float64)
-            p_1d = np.array([float(default_pressure + pressure_offset)], dtype=np.float64)
+            p_1d = np.array([float(default_pressure)], dtype=np.float64)
         else:
             target_shape = h_arr.shape if h_arr is not None else p_arr.shape  # type: ignore[union-attr]
             n_tot = int(np.prod(target_shape))
@@ -534,7 +534,7 @@ def two_phase_coolprop_property(
             p_1d = (
                 np.broadcast_to(p_arr, target_shape).ravel()
                 if p_arr is not None
-                else np.full(n_tot, float(default_pressure + pressure_offset), dtype=np.float64)
+                else np.full(n_tot, float(default_pressure), dtype=np.float64)
             )
 
         # Ensure pressure stays strictly positive for CoolProp lookups

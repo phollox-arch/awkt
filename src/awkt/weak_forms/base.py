@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from numpy.typing import NDArray
 
@@ -196,3 +196,47 @@ class WeakForm(ABC):
     ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Return ``(Ke, Re)`` simultaneously. Override to share intermediate computations."""
         return self.compute_element_jacobian(ctx), self.compute_element_residual(ctx)
+
+
+def project_element_qp_to_nodes(
+    N_ref: NDArray[np.float64],
+    jxw: NDArray[np.float64],
+    *qp_arrays: NDArray[np.float64],
+) -> Tuple[NDArray[np.float64], List[NDArray[np.float64]]]:
+    """Consistent element-local L2 projection of quadrature-point fields to element nodes.
+
+    Solves the SPD element mass system ``M_e u_e = int N^T f dOmega`` per element and
+    returns strictly positive element-volume weights ``vol_e`` (shape ``(E, n_nodes)``)
+    along with the projected nodal values for each input array. Unlike row-sum mass
+    lumping, this preserves exact corner-node values on quadratic elements (``tri6``,
+    ``quad8``, ``tet10``, ``hex20``) where ``int N_corner <= 0``.
+    """
+    n_elem = jxw.shape[0]
+    n_nodes = N_ref.shape[1]
+    vol = np.sum(jxw, axis=1)  # (E,)
+    weights = np.broadcast_to(vol[:, None], (n_elem, n_nodes))
+    M_e = np.einsum("qa,qb,eq->eab", N_ref, N_ref, jxw)  # (E, n_nodes, n_nodes)
+
+    # Regularize only if degenerate (under-integrated)
+    if N_ref.shape[0] < n_nodes:
+        # Fallback to pseudo-inverse if fewer QPs than nodes
+        M_pinv = np.linalg.pinv(M_e)
+        projected: List[NDArray[np.float64]] = []
+        for arr in qp_arrays:
+            if arr.ndim == 2:
+                rhs = np.einsum("qa,eq,eq->ea", N_ref, arr, jxw)
+                projected.append(np.einsum("eab,eb->ea", M_pinv, rhs))
+            else:
+                rhs = np.einsum("qa,eqc,eq->eac", N_ref, arr, jxw)
+                projected.append(np.einsum("eab,ebc->eac", M_pinv, rhs))
+        return weights, projected
+
+    projected = []
+    for arr in qp_arrays:
+        if arr.ndim == 2:
+            rhs = np.einsum("qa,eq,eq->ea", N_ref, arr, jxw)
+            projected.append(np.linalg.solve(M_e, rhs[..., None])[..., 0])
+        else:
+            rhs = np.einsum("qa,eqc,eq->eac", N_ref, arr, jxw)
+            projected.append(np.linalg.solve(M_e, rhs))
+    return weights, projected

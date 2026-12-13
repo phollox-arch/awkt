@@ -109,7 +109,7 @@ def main() -> None:
     # 4. Weak Forms & Material Assignments (additive accumulation on Assembler)
     # =========================================================================
     # wf_bulk = DiffusionForm(field_name="T", domains=("domain",))
-    # wf_conv = RobinBCForm(field_name="T", domains=("right",), h_conv=25.0, t_inf=300.0)
+    # wf_conv = RobinBCForm(field_name="T", domains=("right",), h=25.0, u_inf=300.0)
     # wf_flux = NeumannFluxForm(field_name="T", domains=("top",), flux=500.0)
     #
     # Bind materials to (domain_tag, weak_form):

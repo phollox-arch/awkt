@@ -149,15 +149,25 @@ class P1RadiationForm(WeakForm):
             time=ctx.time,
             default=self.sigma_s,
         )
-        n_ref = ctx.material.evaluate(
-            "refractive_index",
-            n_elem=ctx.n_elem,
-            n_qp=ctx.n_qp,
-            fields=ctx.field_values,
-            coords=ctx.coords,
-            time=ctx.time,
-            default=self.refractive_index,
-        )
+        if ctx.material.has("refractive_index"):
+            n_ref = ctx.material.evaluate(
+                "refractive_index",
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+        else:
+            n_ref = ctx.material.evaluate(
+                "n_ref",
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+                default=self.refractive_index,
+            )
         d_rad = 1.0 / (3.0 * np.maximum(kap + sig_s, 1e-12))
         coeff_eb = 4.0 * (n_ref * n_ref) * self.sigma
         return kap, d_rad, coeff_eb
@@ -240,7 +250,7 @@ class MarshakRadiationBCForm(WeakForm):
         temp_field: str = "T",
         domains: Sequence[TagIdentifier] = (),
         emissivity: Optional[BoundaryValue] = None,
-        refractive_index: float = 1.0,
+        refractive_index: Optional[float] = None,
         sigma: float = STEFAN_BOLTZMANN,
         couple_wall_temperature: bool = False,
         name: str = "marshak_radiation_bc",
@@ -258,9 +268,32 @@ class MarshakRadiationBCForm(WeakForm):
         self.rad_field = rad_field
         self.temp_field = temp_field
         self.emissivity = emissivity
-        self.refractive_index = float(refractive_index)
+        self.refractive_index = float(refractive_index) if refractive_index is not None else None
         self.sigma = float(sigma)
         self.couple_wall_temperature = bool(couple_wall_temperature)
+
+    def _eval_refractive_index(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Evaluate refractive index from inline value or MaterialDB (``refractive_index``/``n_ref``)."""
+        if self.refractive_index is not None:
+            return np.full((ctx.n_elem, ctx.n_qp), self.refractive_index, dtype=np.float64)
+        if ctx.material.has("refractive_index"):
+            return ctx.material.evaluate(
+                "refractive_index",
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+        return ctx.material.evaluate(
+            "n_ref",
+            n_elem=ctx.n_elem,
+            n_qp=ctx.n_qp,
+            fields=ctx.field_values,
+            coords=ctx.coords,
+            time=ctx.time,
+            default=1.0,
+        )
 
     def _eval_marshak_coeff(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Evaluate Marshak exchange factor ``eps / (2 * (2 - eps))``."""
@@ -274,7 +307,8 @@ class MarshakRadiationBCForm(WeakForm):
         G = ctx.field_values[self.rad_field]
         T = ctx.field_values[self.temp_field]
         alpha_w = self._eval_marshak_coeff(ctx)
-        eb4 = 4.0 * (self.refractive_index ** 2) * self.sigma * np.power(T, 4)
+        n_ref = self._eval_refractive_index(ctx)
+        eb4 = 4.0 * (n_ref * n_ref) * self.sigma * np.power(T, 4)
 
         Re = np.zeros((E, 2 * N), dtype=np.float64)
         Re[:, :N] = np.einsum("qa,eq,eq,eq->ea", ctx.N, alpha_w, G - eb4, ctx.jxw)
@@ -287,7 +321,8 @@ class MarshakRadiationBCForm(WeakForm):
         E, N = ctx.n_elem, ctx.n_nodes
         T = ctx.field_values[self.temp_field]
         alpha_w = self._eval_marshak_coeff(ctx)
-        deb4_dT = 16.0 * (self.refractive_index ** 2) * self.sigma * np.power(T, 3)
+        n_ref = self._eval_refractive_index(ctx)
+        deb4_dT = 16.0 * (n_ref * n_ref) * self.sigma * np.power(T, 3)
 
         Ke = np.zeros((E, 2 * N, 2 * N), dtype=np.float64)
         K_alpha = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, alpha_w, ctx.jxw)

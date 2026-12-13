@@ -21,7 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from awkt.mesh.geometry import TagIdentifier
-from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.base import ElementEvalContext, WeakForm, project_element_qp_to_nodes
 
 if TYPE_CHECKING:
     from awkt.dof.dof_manager import DOFManager
@@ -358,11 +358,38 @@ class TimoshenkoBeamForm(WeakForm):
         n_comp = 3 if d == 2 else 6
         M = np.zeros((ctx.n_elem, ctx.n_nodes * n_comp, ctx.n_nodes * n_comp), dtype=np.float64)
         m_trans = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho * A, ctx.jxw)
-        m_rot = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho * Iz, ctx.jxw)
         for c in range(d):
             M[:, c::n_comp, c::n_comp] = m_trans
-        for c in range(d, n_comp):
-            M[:, c::n_comp, c::n_comp] = m_rot
+        if d == 2:
+            m_rot = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho * Iz, ctx.jxw)
+            M[:, 2::3, 2::3] = m_rot
+        else:
+            Iy = (
+                np.full((ctx.n_elem, ctx.n_qp), self.I_y, dtype=np.float64)
+                if self.I_y is not None
+                else ctx.material.evaluate(
+                    "I_y", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=float(np.mean(Iz))
+                )
+            )
+            J_val = (
+                np.full((ctx.n_elem, ctx.n_qp), self.J, dtype=np.float64)
+                if self.J is not None
+                else ctx.material.evaluate(
+                    "J", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=float(np.mean(Iz + Iy))
+                )
+            )
+            t_vec = ctx.tangents[:, :, 0, :]  # type: ignore[index]
+            e1, e2, e3 = self._resolve_3d_frame(t_vec, ctx.normals)
+            # Global rotational inertia tensor: rho * (J e1 e1^T + Iy e2 e2^T + Iz e3 e3^T)
+            I_glob = (
+                (rho * J_val)[..., None, None] * (e1[..., :, None] * e1[..., None, :])
+                + (rho * Iy)[..., None, None] * (e2[..., :, None] * e2[..., None, :])
+                + (rho * Iz)[..., None, None] * (e3[..., :, None] * e3[..., None, :])
+            )
+            M_rot_glob = np.einsum("qa,qb,eqij,eq->eaibj", ctx.N, ctx.N, I_glob, ctx.jxw)
+            for i in range(3):
+                for j in range(3):
+                    M[:, (3 + i)::6, (3 + j)::6] = M_rot_glob[:, :, i, :, j]
         return M
 
 
@@ -425,6 +452,13 @@ class PipeStructuralForm(TimoshenkoBeamForm):
         ro = 0.5 * self.outer_diameter
         ri = self.inner_radius
         return p * (ro * ro + ri * ri) / max(ro * ro - ri * ri, 1e-30)
+
+    def longitudinal_pressure_stress(self, pressure: Optional[float] = None) -> float:
+        """Return closed-end Lame longitudinal pressure stress ``p * r_i^2 / (r_o^2 - r_i^2)`` [Pa]."""
+        p = self.internal_pressure if pressure is None else float(pressure)
+        ro = 0.5 * self.outer_diameter
+        ri = self.inner_radius
+        return p * (ri * ri) / max(ro * ro - ri * ri, 1e-30)
 
 
 class MindlinShellForm(WeakForm):
@@ -782,9 +816,10 @@ def compute_shell_stress(
             vm_bot, _ = _stress_invariants(sig_bot, dim=2)
             vm_max = np.maximum(vm_top, vm_bot)
 
-            np.add.at(lump, conn, np.einsum("qa,eq->ea", N_ref, jxw))
-            np.add.at(mem_acc, conn, np.einsum("qa,eqi,eq->eai", N_ref, sig_mem, jxw))
-            np.add.at(vm_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, vm_max, jxw))
+            w_ea, (mem_ea, vm_ea) = project_element_qp_to_nodes(N_ref, jxw, sig_mem, vm_max)
+            np.add.at(lump, conn, w_ea)
+            np.add.at(mem_acc, conn, mem_ea * w_ea[..., None])
+            np.add.at(vm_acc, conn, vm_ea * w_ea)
 
     active = lump > 0.0
     sig_m_nodal = np.zeros_like(mem_acc)
@@ -820,12 +855,18 @@ def compute_beam_stresses(
 
     if outer_fiber_dist is not None:
         c_fiber = float(outer_fiber_dist)
+        if c_fiber <= 0.0:
+            raise ValueError(f"outer_fiber_dist must be strictly positive, got {c_fiber}.")
     elif isinstance(wf_ref, PipeStructuralForm):
         c_fiber = 0.5 * wf_ref.outer_diameter
     else:
-        c_fiber = 0.0
+        raise ValueError(
+            "compute_beam_stresses requires explicit outer_fiber_dist (> 0) for non-pipe beams "
+            "(defaulting to radius of gyration sqrt(I/A) underestimates bending stress)."
+        )
 
     sig_hoop_val = wf_ref.hoop_stress() if isinstance(wf_ref, PipeStructuralForm) else 0.0
+    sig_lp_val = wf_ref.longitudinal_pressure_stress() if isinstance(wf_ref, PipeStructuralForm) else 0.0
 
     lump = np.zeros(geometry.n_nodes, dtype=np.float64)
     N_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
@@ -874,12 +915,21 @@ def compute_beam_stresses(
                 material=mat,
                 tangents=tangents,
             )
-            EA, _GAs, EI_z, EI_y, _GJ, _q, _rho = wf_ref._eval_beam_params(ctx)
+            EA, _GAs, EI_z, EI_y, GJ, _q, _rho = wf_ref._eval_beam_params(ctx)
             eps_th = wf_ref._eval_thermal_strain(ctx)
             kw = dict(n_elem=ctx.n_elem, n_qp=ctx.n_qp, coords=qp_coords)
             A = np.full_like(EA, wf_ref.area) if wf_ref.area is not None else mat.evaluate("area", **kw)
             Iz = np.full_like(EA, wf_ref.I_z) if wf_ref.I_z is not None else mat.evaluate("I_z", **kw)
-            E_mod = np.full_like(EA, wf_ref.E) if wf_ref.E is not None else mat.evaluate("E", **kw)
+            Iy = (
+                np.full_like(EA, wf_ref.I_y)
+                if wf_ref.I_y is not None
+                else mat.evaluate("I_y", **kw, default=float(np.mean(Iz)))
+            )
+            J_val = (
+                np.full_like(EA, wf_ref.J)
+                if wf_ref.J is not None
+                else mat.evaluate("J", **kw, default=float(np.mean(Iz + Iy)))
+            )
 
             t_vec = tangents[:, :, 0, :]
             eps_a = np.einsum("eqi,eqi->eq", t_vec, grads[:, :, :d]) - eps_th
@@ -888,29 +938,40 @@ def compute_beam_stresses(
 
             if d == 2:
                 M_mag = np.abs(EI_z * grads[:, :, 2])
+                sig_bend = M_mag * c_fiber / np.maximum(Iz, 1e-30)
+                tau_tors = np.zeros_like(sig_ax)
             else:
-                e2 = normals
-                e3 = np.cross(t_vec, e2)
+                e1, e2, e3 = wf_ref._resolve_3d_frame(t_vec, normals)
                 M2 = EI_y * np.einsum("eqi,eqi->eq", e2, grads[:, :, 3:6])
                 M3 = EI_z * np.einsum("eqi,eqi->eq", e3, grads[:, :, 3:6])
                 M_mag = np.sqrt(M2 * M2 + M3 * M3)
+                sig_bend = c_fiber * np.sqrt(
+                    (M2 / np.maximum(Iy, 1e-30)) ** 2 + (M3 / np.maximum(Iz, 1e-30)) ** 2
+                )
+                T_torq = GJ * np.einsum("eqi,eqi->eq", e1, grads[:, :, 3:6])
+                tau_tors = np.abs(T_torq) * c_fiber / np.maximum(J_val, 1e-30)
 
-            c_eff = c_fiber if c_fiber > 0.0 else np.sqrt(Iz / np.maximum(A, 1e-30))
-            sig_bend = M_mag * c_eff / np.maximum(Iz, 1e-30)
-            # Envelope von Mises combining axial +/- bending stress with pipe hoop stress
-            sig_l_plus = sig_ax + sig_bend
-            sig_l_minus = sig_ax - sig_bend
+            # Envelope von Mises combining axial + closed-end pressure +/- bending + hoop + torsion
+            sig_l_plus = sig_ax + sig_lp_val + sig_bend
+            sig_l_minus = sig_ax + sig_lp_val - sig_bend
             sh = sig_hoop_val
-            vm_plus = np.sqrt(np.maximum(sig_l_plus ** 2 - sig_l_plus * sh + sh * sh, 0.0))
-            vm_minus = np.sqrt(np.maximum(sig_l_minus ** 2 - sig_l_minus * sh + sh * sh, 0.0))
+            vm_plus = np.sqrt(
+                np.maximum(sig_l_plus ** 2 - sig_l_plus * sh + sh * sh + 3.0 * tau_tors ** 2, 0.0)
+            )
+            vm_minus = np.sqrt(
+                np.maximum(sig_l_minus ** 2 - sig_l_minus * sh + sh * sh + 3.0 * tau_tors ** 2, 0.0)
+            )
             vm_qp = np.maximum(vm_plus, vm_minus)
 
-            np.add.at(lump, conn, np.einsum("qa,eq->ea", N_ref, jxw))
-            np.add.at(N_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, N_ax, jxw))
-            np.add.at(M_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, M_mag, jxw))
-            np.add.at(sig_ax_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, sig_ax, jxw))
-            np.add.at(sig_b_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, sig_bend, jxw))
-            np.add.at(vm_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, vm_qp, jxw))
+            w_ea, (N_ea, M_ea, sa_ea, sb_ea, vm_ea) = project_element_qp_to_nodes(
+                N_ref, jxw, N_ax, M_mag, sig_ax, sig_bend, vm_qp
+            )
+            np.add.at(lump, conn, w_ea)
+            np.add.at(N_acc, conn, N_ea * w_ea)
+            np.add.at(M_acc, conn, M_ea * w_ea)
+            np.add.at(sig_ax_acc, conn, sa_ea * w_ea)
+            np.add.at(sig_b_acc, conn, sb_ea * w_ea)
+            np.add.at(vm_acc, conn, vm_ea * w_ea)
 
     active = lump > 0.0
     out_N = np.zeros_like(N_acc)

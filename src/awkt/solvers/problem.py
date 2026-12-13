@@ -254,7 +254,7 @@ class NewtonRaphsonSolver:
             rel_norm = res_norm / max(ref_norm, 1e-30)
 
             if callback is not None:
-                callback(it, res_norm, u)
+                callback(it, res_norm, u.copy())
 
             if _is_residual_converged(res_norm, ref_norm, self.atol, self.rtol, it):
                 _emit_solver_log(
@@ -347,7 +347,7 @@ class NewtonRaphsonSolver:
         norms.append(final_norm)
         final_rel = final_norm / ref_norm if ref_norm is not None else final_norm
         if callback is not None:
-            callback(self.max_iter, final_norm, u)
+            callback(self.max_iter, final_norm, u.copy())
         converged = _is_residual_converged(final_norm, ref_norm, self.atol, self.rtol, self.max_iter)
         status = "converged" if converged else "FAILED"
         _emit_solver_log(
@@ -451,11 +451,13 @@ class TransientSolver:
         if d0.size > 0:
             u_curr[d0] = v0
 
-        # Evaluate initial mass matrix at (u_curr, t0); reassemble per step for time- or state-dependent rho/cp
+        # Evaluate initial mass matrix at (u_curr, t0); reassemble per step for dynamic mass properties
         M = self.assembler.assemble_mass(u=u_curr, time=t0)
+        _mass_props = ("rho", "cp", "thickness", "area", "I_z", "I_y", "J", "eps_r")
         mass_is_dynamic = any(
-            batch.material.is_field_dependent("rho") or batch.material.is_field_dependent("cp")
+            batch.material.is_field_dependent(prop)
             for batch in self.assembler._batches
+            for prop in _mass_props
         )
 
         times = [float(t0)]
@@ -465,7 +467,7 @@ class TransientSolver:
         all_converged = True
         first_failed_step: Optional[int] = None
         if callback is not None:
-            callback(0, float(t0), u_curr)
+            callback(0, float(t0), u_curr.copy())
 
         inv_dt = 1.0 / actual_dt
         theta = self.theta
@@ -474,7 +476,8 @@ class TransientSolver:
             t_old = t0 + (step_idx - 1) * actual_dt
             t_new = t0 + step_idx * actual_dt
             if mass_is_dynamic:
-                M = self.assembler.assemble_mass(u=u_curr, time=t_new)
+                t_mass = t_old + theta * actual_dt
+                M = self.assembler.assemble_mass(u=u_curr, time=t_mass)
 
             R_old = self.assembler.assemble_residual(u=u_curr, time=t_old) if theta < 1.0 else None
             d_dofs, d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=t_new)
@@ -606,7 +609,7 @@ class TransientSolver:
             times.append(float(t_new))
             snapshots.append(u_curr.copy())
             if callback is not None:
-                callback(step_idx, float(t_new), u_curr)
+                callback(step_idx, float(t_new), u_curr.copy())
 
         self.last_info = TransientInfo(
             converged=all_converged,
@@ -672,11 +675,11 @@ class EigenSolver:
             M_ff = M
 
         if symmetric is None:
-            k_scale = float(np.max(np.abs(K_ff.data))) if K_ff.nnz > 0 else 1.0
+            k_scale = float(np.max(np.abs(K_ff.data))) if K_ff.nnz > 0 else 0.0
             diff = (K_ff - K_ff.T).tocsr()
             diff.eliminate_zeros()
             asym = float(np.max(np.abs(diff.data))) if diff.nnz > 0 else 0.0
-            is_sym = asym <= 1e-10 * max(k_scale, 1.0)
+            is_sym = True if k_scale == 0.0 else (asym <= 1e-10 * k_scale)
         else:
             is_sym = bool(symmetric)
 
@@ -733,11 +736,21 @@ class EigenSolver:
                 val = complex(evals[j])
                 if not np.isfinite(val) or abs(val) >= max_abs_eig:
                     continue
-                # Deduplicate closely spaced eigenvalues found across adjacent shifts
-                if any(abs(val - existing) < 1e-5 * max(1.0, abs(val)) for existing in collected_vals):
-                    continue
                 full_vec = np.zeros(self.assembler.dof_manager.n_dofs, dtype=np.complex128)
                 full_vec[free_dofs] = evecs_ff[:, j]
+                vec_norm = float(np.linalg.norm(full_vec))
+                # Deduplicate only when both eigenvalue and eigenvector match (preserves degenerate modes)
+                is_dup = False
+                for existing_val, existing_vec in zip(collected_vals, collected_vecs):
+                    if abs(val - existing_val) < 1e-5 * max(1.0, abs(val)):
+                        ex_norm = float(np.linalg.norm(existing_vec))
+                        if vec_norm > 0.0 and ex_norm > 0.0:
+                            cos_sim = abs(np.vdot(existing_vec, full_vec)) / (ex_norm * vec_norm)
+                            if cos_sim > 1.0 - 1e-3:
+                                is_dup = True
+                                break
+                if is_dup:
+                    continue
                 collected_vals.append(val)
                 collected_vecs.append(full_vec)
 

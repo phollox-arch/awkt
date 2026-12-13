@@ -21,7 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from awkt.mesh.geometry import TagIdentifier
-from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.base import ElementEvalContext, WeakForm, project_element_qp_to_nodes
 
 if TYPE_CHECKING:
     from awkt.dof.dof_manager import DOFManager
@@ -308,7 +308,7 @@ def compute_magnetic_field_2d(
 
     for _bidx, blk in geometry.get_blocks_by_dim(2):
         ref = get_reference_element(blk.cell_type)
-        quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
+        quad = get_quadrature(blk.cell_type, max(ref.default_quadrature_order, 2 * ref.polynomial_order))
         N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
         dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
         w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
@@ -321,8 +321,9 @@ def compute_magnetic_field_2d(
             grad_N, jxw, _coords = compute_volume_kinematics_numba(geometry.coords, conn, N_ref, dN_ref, w_ref)
             grad_Az = np.einsum("ea,eqad->eqd", Az_nodal[conn], grad_N)
             B_qp = np.stack((grad_Az[:, :, 1], -grad_Az[:, :, 0]), axis=-1)
-            np.add.at(lump, conn, np.einsum("qa,eq->ea", N_ref, jxw))
-            np.add.at(B_acc, conn, np.einsum("qa,eqd,eq->ead", N_ref, B_qp, jxw))
+            w_ea, (B_ea,) = project_element_qp_to_nodes(N_ref, jxw, B_qp)
+            np.add.at(lump, conn, w_ea)
+            np.add.at(B_acc, conn, B_ea * w_ea[..., None])
 
     active = lump > 0.0
     B_nodal = np.zeros_like(B_acc)
@@ -727,13 +728,20 @@ def compute_microwave_heating(
     e2_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
     q_acc = np.zeros(geometry.n_nodes, dtype=np.float64)
     tag_filter = set(geometry.resolve_tags(domains, dim=geometry.topological_dim)) if domains else None
+    default_eim = float(eps_imag)
+    default_sig = float(sigma_e)
+    if isinstance(weak_form, MicrowaveFrequencyForm):
+        if default_eim == 0.0 and weak_form.eps_imag is not None:
+            default_eim = float(weak_form.eps_imag)
+        if default_sig == 0.0 and weak_form.sigma_e is not None:
+            default_sig = float(weak_form.sigma_e)
     wf_key: Union[str, WeakForm] = (
         weak_form if weak_form is not None else MicrowaveFrequencyForm(e_real_field, e_imag_field, frequency=frequency)
     )
 
     for blk_idx, blk in geometry.get_blocks_by_dim(geometry.topological_dim):
         ref = get_reference_element(blk.cell_type)
-        quad = get_quadrature(blk.cell_type, ref.default_quadrature_order)
+        quad = get_quadrature(blk.cell_type, max(ref.default_quadrature_order, 2 * ref.polynomial_order))
         N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
         dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
         w_ref = np.ascontiguousarray(quad.weights, dtype=np.float64)
@@ -759,20 +767,21 @@ def compute_microwave_heating(
 
             if material_db is not None:
                 mat = material_db.resolve(tid, wf_key, geometry=geometry)
-                eim = mat.evaluate("eps_imag", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=eps_imag)
-                sig = mat.evaluate("sigma_e", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=sigma_e)
+                eim = mat.evaluate("eps_imag", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=default_eim)
+                sig = mat.evaluate("sigma_e", conn.shape[0], N_ref.shape[0], coords=qp_coords, default=default_sig)
             else:
-                eim = np.full_like(E_sq, eps_imag)
-                sig = np.full_like(E_sq, sigma_e)
+                eim = np.full_like(E_sq, default_eim)
+                sig = np.full_like(E_sq, default_sig)
 
             q_mw = 0.5 * (omega * EPS0 * eim + sig) * E_sq
-            np.add.at(lump, conn, np.einsum("qa,eq->ea", N_ref, jxw))
-            np.add.at(e2_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, E_sq, jxw))
-            np.add.at(q_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, q_mw, jxw))
+            w_ea, (e2_ea, q_ea) = project_element_qp_to_nodes(N_ref, jxw, E_sq, q_mw)
+            np.add.at(lump, conn, w_ea)
+            np.add.at(e2_acc, conn, e2_ea * w_ea)
+            np.add.at(q_acc, conn, q_ea * w_ea)
 
     active = lump > 0.0
     E_mag = np.zeros(geometry.n_nodes, dtype=np.float64)
     Q_nodal = np.zeros(geometry.n_nodes, dtype=np.float64)
     E_mag[active] = np.sqrt(np.maximum(e2_acc[active] / lump[active], 0.0))
-    Q_nodal[active] = q_acc[active] / lump[active]
+    Q_nodal[active] = np.maximum(q_acc[active] / lump[active], 0.0)
     return {"E_magnitude": E_mag, "Q_microwave": Q_nodal}

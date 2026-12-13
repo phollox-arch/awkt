@@ -142,6 +142,11 @@ def _eval_mass_flux(
                     key, n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
                 )
             if use_rho_times_v:
+                if ctx.material.is_field_dependent("rho"):
+                    raise ValueError(
+                        "EnthalpyTransportForm with field-dependent density rho(h) cannot conserve mass "
+                        "using a fixed velocity 'v'; prescribe constant 'mass_flux' (or 'G') instead."
+                    )
                 rho = ctx.material.evaluate(
                     "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=1.0
                 )

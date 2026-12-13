@@ -306,7 +306,41 @@ class TensorTransportVolumeForm(WeakForm):
                     col = n_comp + b * d + k
                     Ke[:, :n_comp, col] -= np.einsum("eq,eqc,eq->ec", d_div, T_flat, ctx.jxw)
 
+        # Include local nonlinear tensor source Jacobian (e.g. Giesekus / FENE-P subclasses)
+        if type(self).compute_local_tensor_source is not TensorTransportVolumeForm.compute_local_tensor_source:
+            for j in range(n_comp):
+                step = 1e-7 * np.maximum(1.0, np.abs(T_flat[:, :, j]))
+                T_p = T_flat.copy()
+                T_m = T_flat.copy()
+                T_p[:, :, j] += step
+                T_m[:, :, j] -= step
+                src_p = tensor_to_flat(
+                    self.compute_local_tensor_source(
+                        ctx, flat_to_tensor(T_p, dim=d, symmetric=self.symmetric), grad_v
+                    ),
+                    symmetric=self.symmetric,
+                )
+                src_m = tensor_to_flat(
+                    self.compute_local_tensor_source(
+                        ctx, flat_to_tensor(T_m, dim=d, symmetric=self.symmetric), grad_v
+                    ),
+                    symmetric=self.symmetric,
+                )
+                dsrc = (src_p - src_m) / (2.0 * step[..., None])
+                Ke[:, :n_comp, j] += np.einsum("eqc,eq->ec", dsrc, ctx.jxw)
+
         return Ke, Re
+
+    def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Compute DG0 element mass matrix ``vol_e * I_{n_comp}`` for transient tensor transport."""
+        E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        n_comp = _n_tensor_components(d, self.symmetric)
+        n_v = (N * d) if self.vel_field is not None else 0
+        vol = np.sum(ctx.jxw, axis=1)
+        Me = np.zeros((E, n_comp + n_v, n_comp + n_v), dtype=np.float64)
+        for comp in range(n_comp):
+            Me[:, comp, comp] = vol
+        return Me
 
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
         """Compute local element residual vector for volume tensor terms."""

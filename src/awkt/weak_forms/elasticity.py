@@ -21,7 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from awkt.mesh.geometry import TagIdentifier
-from awkt.weak_forms.base import ElementEvalContext, WeakForm
+from awkt.weak_forms.base import ElementEvalContext, WeakForm, project_element_qp_to_nodes
 
 if TYPE_CHECKING:
     from awkt.dof.dof_manager import DOFManager
@@ -335,6 +335,79 @@ class ThermoElasticityForm(WeakForm):
         c_th, _ = self._thermal_modulus_vector(ctx)
         Ke[:, :n_u, n_u:] = -np.einsum("eqia,eqi,qb,eq->eab", B, c_th, ctx.N, ctx.jxw)
 
+        # Include dE/dT and dalpha/dT sensitivities in K_uT when E or alpha depends on T
+        e_dep = ctx.material.is_field_dependent("E")
+        a_dep = ctx.material.has("alpha") and ctx.material.is_field_dependent("alpha")
+        if e_dep or a_dep:
+            T = ctx.field_values[self.temp_field]
+            T_ref = ctx.material.evaluate(
+                "T_ref", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
+            )
+            dT = T - T_ref
+            E_mod = ctx.material.evaluate(
+                "E", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+            )
+            inv_E = 1.0 / np.maximum(np.abs(E_mod), 1e-30)
+            if e_dep:
+                dE_dT = ctx.material.evaluate_derivative(
+                    "E",
+                    wrt_field=self.temp_field,
+                    n_elem=ctx.n_elem,
+                    n_qp=ctx.n_qp,
+                    fields=ctx.field_values,
+                    coords=ctx.coords,
+                    time=ctx.time,
+                )
+                grad_u = ctx.field_gradients[self.disp_field]
+                if ctx.spatial_dim == 2:
+                    eps = np.stack(
+                        (grad_u[:, :, 0, 0], grad_u[:, :, 1, 1], grad_u[:, :, 0, 1] + grad_u[:, :, 1, 0]),
+                        axis=-1,
+                    )
+                else:
+                    eps = np.stack(
+                        (
+                            grad_u[:, :, 0, 0],
+                            grad_u[:, :, 1, 1],
+                            grad_u[:, :, 2, 2],
+                            grad_u[:, :, 0, 1] + grad_u[:, :, 1, 0],
+                            grad_u[:, :, 1, 2] + grad_u[:, :, 2, 1],
+                            grad_u[:, :, 0, 2] + grad_u[:, :, 2, 0],
+                        ),
+                        axis=-1,
+                    )
+                sigma_mech = np.einsum("eqij,eqj->eqi", D, eps)
+                dsigma_dT = (dE_dT * inv_E)[..., None] * (sigma_mech - c_th * dT[..., None])
+                Ke[:, :n_u, n_u:] += np.einsum("eqia,eqi,qb,eq->eab", B, dsigma_dT, ctx.N, ctx.jxw)
+            if a_dep:
+                alpha = ctx.material.evaluate(
+                    "alpha", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+                )
+                dalpha_dT = ctx.material.evaluate_derivative(
+                    "alpha",
+                    wrt_field=self.temp_field,
+                    n_elem=ctx.n_elem,
+                    n_qp=ctx.n_qp,
+                    fields=ctx.field_values,
+                    coords=ctx.coords,
+                    time=ctx.time,
+                )
+                nu = ctx.material.evaluate(
+                    "nu", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+                )
+                if ctx.spatial_dim == 2:
+                    beta = E_mod / (1.0 - nu) if self._elast.plane_stress else E_mod / (1.0 - 2.0 * nu)
+                    dc_th = np.zeros_like(c_th)
+                    dc_th[:, :, 0] = beta * dalpha_dT
+                    dc_th[:, :, 1] = beta * dalpha_dT
+                else:
+                    beta = E_mod / (1.0 - 2.0 * nu)
+                    dc_th = np.zeros_like(c_th)
+                    dc_th[:, :, 0] = beta * dalpha_dT
+                    dc_th[:, :, 1] = beta * dalpha_dT
+                    dc_th[:, :, 2] = beta * dalpha_dT
+                Ke[:, :n_u, n_u:] -= np.einsum("eqia,eqi,eq,qb,eq->eab", B, dc_th, dT, ctx.N, ctx.jxw)
+
         k = ctx.material.evaluate(
             "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
         )
@@ -581,7 +654,11 @@ def compute_stress_strain(
 
     for _blk_idx, blk in vol_blocks:
         ref = get_reference_element(blk.cell_type)
-        order = quadrature_order if quadrature_order is not None else ref.default_quadrature_order
+        order = (
+            quadrature_order
+            if quadrature_order is not None
+            else max(ref.default_quadrature_order, 2 * ref.polynomial_order)
+        )
         quad = get_quadrature(blk.cell_type, order)
         N_ref = np.ascontiguousarray(ref.shape_functions(quad.points), dtype=np.float64)
         dN_ref = np.ascontiguousarray(ref.shape_gradients(quad.points), dtype=np.float64)
@@ -659,15 +736,15 @@ def compute_stress_strain(
                     if thermal_szz is not None:
                         szz_qp = szz_qp - thermal_szz
 
-            # Row-sum lumped L2 projection weights w_ea = sum_q N_{q,a} jxw_{e,q}
-            w_ea = np.einsum("qa,eq->ea", N_ref, jxw)
-            eps_ea = np.einsum("qa,eqi,eq->eai", N_ref, eps, jxw)
-            sig_ea = np.einsum("qa,eqi,eq->eai", N_ref, sigma, jxw)
-            np.add.at(lump_mass, conn, w_ea)
-            np.add.at(strain_acc, conn, eps_ea)
-            np.add.at(stress_acc, conn, sig_ea)
+            # Consistent element-local L2 projection weighted by positive element volume
             if dim == 2 and szz_acc is not None and szz_qp is not None:
-                np.add.at(szz_acc, conn, np.einsum("qa,eq,eq->ea", N_ref, szz_qp, jxw))
+                w_ea, (eps_ea, sig_ea, szz_ea) = project_element_qp_to_nodes(N_ref, jxw, eps, sigma, szz_qp)
+                np.add.at(szz_acc, conn, szz_ea * w_ea)
+            else:
+                w_ea, (eps_ea, sig_ea) = project_element_qp_to_nodes(N_ref, jxw, eps, sigma)
+            np.add.at(lump_mass, conn, w_ea)
+            np.add.at(strain_acc, conn, eps_ea * w_ea[..., None])
+            np.add.at(stress_acc, conn, sig_ea * w_ea[..., None])
 
     active = lump_mass > 0.0
     strain_nodal = np.zeros_like(strain_acc)

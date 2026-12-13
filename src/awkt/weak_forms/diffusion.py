@@ -220,8 +220,35 @@ class ConvectionDiffusionForm(WeakForm):
             "c", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=0.0
         )
 
+    def _rho_cp(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
+        """Evaluate volumetric heat capacity ``rho * cp`` (defaults to 1.0)."""
+        rho = ctx.material.evaluate(
+            "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=1.0
+        )
+        cp = ctx.material.evaluate(
+            "cp", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=1.0
+        )
+        return rho * cp
+
+    def _supg_tau(
+        self,
+        ctx: ElementEvalContext,
+        vel: NDArray[np.float64],
+        k: NDArray[np.float64],
+        rho_cp: NDArray[np.float64],
+    ) -> NDArray[np.float64]:
+        """Compute SUPG intrinsic time scale ``tau`` (in seconds) consistent with ``rho * cp``."""
+        vol = np.sum(ctx.jxw, axis=1)
+        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+        k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
+        alpha_diff = k_iso / np.maximum(np.abs(rho_cp), 1e-30)
+        v_sq = np.sum(vel * vel, axis=-1)
+        return self.supg_scale / np.sqrt(
+            (2.0 / h_e) ** 2 * v_sq + (4.0 * alpha_diff / (h_e * h_e)) ** 2 + 1e-24
+        )
+
     def compute_element_residual(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute element residual for diffusion, advection, reaction, and source."""
+        """Compute element residual for diffusion, ``rho*cp``-scaled advection, reaction, and source."""
         if ctx.grad_N is None:
             raise ValueError("ConvectionDiffusionForm requires volume gradients grad_N.")
         u = ctx.field_values[self.field_name]
@@ -229,6 +256,7 @@ class ConvectionDiffusionForm(WeakForm):
         k = ctx.material.evaluate(
             "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
         )
+        rho_cp = self._rho_cp(ctx)
         vel = self._velocity(ctx)
         c = self._reaction(ctx)
         Q = ctx.material.evaluate(
@@ -236,28 +264,27 @@ class ConvectionDiffusionForm(WeakForm):
         )
 
         flux = k[..., None] * grad_u if k.ndim == 2 else np.einsum("eqij,eqj->eqi", k, grad_u)
-        adv = np.einsum("eqd,eqd->eq", vel, grad_u)
+        adv = rho_cp * np.einsum("eqd,eqd->eq", vel, grad_u)
         r_diff = np.einsum("eqad,eqd,eq->ea", ctx.grad_N, flux, ctx.jxw)
         r_strong = adv + c * u - Q
         r_adv_reac_src = np.einsum("qa,eq,eq->ea", ctx.N, r_strong, ctx.jxw)
         Re = r_diff + r_adv_reac_src
         if self.supg:
-            vol = np.sum(ctx.jxw, axis=1)
-            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
-            k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
-            v_sq = np.sum(vel * vel, axis=-1)
-            tau = self.supg_scale / np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * k_iso / (h_e * h_e)) ** 2 + 1e-24)
+            tau = self._supg_tau(ctx, vel, k, rho_cp)
             v_dot_gNa = np.einsum("eqd,eqad->eqa", vel, ctx.grad_N)
             Re += np.einsum("eq,eqa,eq,eq->ea", tau, v_dot_gNa, r_strong, ctx.jxw)
         return Re
 
     def compute_element_jacobian(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute element tangent matrix (generally nonsymmetric due to advection)."""
+        """Compute element tangent matrix including ``dk/du``, ``dc/du``, and ``dQ/du`` terms."""
         if ctx.grad_N is None:
             raise ValueError("ConvectionDiffusionForm requires volume gradients grad_N.")
+        u = ctx.field_values[self.field_name]
+        grad_u = ctx.field_gradients[self.field_name]
         k = ctx.material.evaluate(
             "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
         )
+        rho_cp = self._rho_cp(ctx)
         vel = self._velocity(ctx)
         c = self._reaction(ctx)
 
@@ -265,25 +292,70 @@ class ConvectionDiffusionForm(WeakForm):
             Ke = np.einsum("eq,eqad,eqbd,eq->eab", k, ctx.grad_N, ctx.grad_N, ctx.jxw)
         else:
             Ke = np.einsum("eqij,eqai,eqbj,eq->eab", k, ctx.grad_N, ctx.grad_N, ctx.jxw)
-        Ke += np.einsum("qa,eqd,eqbd,eq->eab", ctx.N, vel, ctx.grad_N, ctx.jxw)
+        Ke += np.einsum("qa,eq,eqd,eqbd,eq->eab", ctx.N, rho_cp, vel, ctx.grad_N, ctx.jxw)
         Ke += np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, c, ctx.jxw)
+
+        if ctx.material.is_field_dependent("k"):
+            dk = ctx.material.evaluate_derivative(
+                "k",
+                wrt_field=self.field_name,
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+            dflux = dk[..., None] * grad_u if dk.ndim == 2 else np.einsum("eqij,eqj->eqi", dk, grad_u)
+            Ke += np.einsum("eqad,eqd,qb,eq->eab", ctx.grad_N, dflux, ctx.N, ctx.jxw)
+
+        reac_key = "reaction" if ctx.material.has("reaction") else ("c" if ctx.material.has("c") else None)
+        dc_du: Optional[NDArray[np.float64]] = None
+        if reac_key is not None and ctx.material.is_field_dependent(reac_key):
+            dc_du = ctx.material.evaluate_derivative(
+                reac_key,
+                wrt_field=self.field_name,
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+            Ke += np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, dc_du * u, ctx.jxw)
+
+        dQ_du: Optional[NDArray[np.float64]] = None
+        if ctx.material.has("Q") and ctx.material.is_field_dependent("Q"):
+            dQ_du = ctx.material.evaluate_derivative(
+                "Q",
+                wrt_field=self.field_name,
+                n_elem=ctx.n_elem,
+                n_qp=ctx.n_qp,
+                fields=ctx.field_values,
+                coords=ctx.coords,
+                time=ctx.time,
+            )
+            Ke -= np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, dQ_du, ctx.jxw)
+
         if self.supg:
-            vol = np.sum(ctx.jxw, axis=1)
-            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
-            k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
-            v_sq = np.sum(vel * vel, axis=-1)
-            tau = self.supg_scale / np.sqrt((2.0 / h_e) ** 2 * v_sq + (4.0 * k_iso / (h_e * h_e)) ** 2 + 1e-24)
+            tau = self._supg_tau(ctx, vel, k, rho_cp)
             v_dot_gN = np.einsum("eqd,eqad->eqa", vel, ctx.grad_N)
-            Ke += np.einsum("eq,eqa,eqb,eq->eab", tau, v_dot_gN, v_dot_gN, ctx.jxw)
+            Ke += np.einsum("eq,eq,eqa,eqb,eq->eab", tau, rho_cp, v_dot_gN, v_dot_gN, ctx.jxw)
             Ke += np.einsum("eq,eqa,eq,qb,eq->eab", tau, v_dot_gN, c, ctx.N, ctx.jxw)
+            if dc_du is not None:
+                Ke += np.einsum("eq,eqa,eq,qb,eq->eab", tau, v_dot_gN, dc_du * u, ctx.N, ctx.jxw)
+            if dQ_du is not None:
+                Ke -= np.einsum("eq,eqa,eq,qb,eq->eab", tau, v_dot_gN, dQ_du, ctx.N, ctx.jxw)
         return Ke
 
     def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
-        """Compute consistent capacity/mass matrix ``int rho * cp * N^T N dOmega``."""
-        rho = ctx.material.evaluate(
-            "rho", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=1.0
-        )
-        cp = ctx.material.evaluate(
-            "cp", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time, default=1.0
-        )
-        return np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho * cp, ctx.jxw)
+        """Compute consistent capacity/mass matrix ``int rho * cp * (N_a + tau v.grad N_a) N_b dOmega``."""
+        rho_cp = self._rho_cp(ctx)
+        Me = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho_cp, ctx.jxw)
+        if self.supg and ctx.grad_N is not None:
+            k = ctx.material.evaluate(
+                "k", n_elem=ctx.n_elem, n_qp=ctx.n_qp, fields=ctx.field_values, coords=ctx.coords, time=ctx.time
+            )
+            vel = self._velocity(ctx)
+            tau = self._supg_tau(ctx, vel, k, rho_cp)
+            v_dot_gN = np.einsum("eqd,eqad->eqa", vel, ctx.grad_N)
+            Me += np.einsum("eq,eqa,eq,qb,eq->eab", tau, v_dot_gN, rho_cp, ctx.N, ctx.jxw)
+        return Me

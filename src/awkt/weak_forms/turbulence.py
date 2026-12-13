@@ -1063,23 +1063,25 @@ class SpalartAllmarasForm(WeakForm):
             return None, Re
 
         Ke = np.zeros((E, n_edof, n_edof), dtype=np.float64)
-        eps_v = 1e-7 * max(float(np.max(np.abs(v))), 1.0)
+        eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
         for a in range(N):
-            na = ctx.N[:, a][None, :, None]
+            na = ctx.N[:, a][None, :]  # (1, Q)
             gna = ctx.grad_N[:, :, a, :]  # (E, Q, d)
             for comp in range(d):
                 dv = np.zeros_like(v)
-                dv[..., comp] = na[..., 0] * eps_v
+                dv[..., comp] = na * eps_v
                 dgv = np.zeros_like(grad_v)
-                dgv[:, :, comp, :] = gna * eps_v
+                dgv[:, :, comp, :] = gna * eps_v[..., None]
                 rp = self._sa_residual_blocks(ctx, v + dv, grad_v + dgv, nt, grad_nt, d_w, nu_mol)
                 rm = self._sa_residual_blocks(ctx, v - dv, grad_v - dgv, nt, grad_nt, d_w, nu_mol)
                 Ke[:, n_v:, a * d + comp] = (rp - rm) / (2.0 * eps_v)
 
-        eps_nt = 1e-7 * max(float(np.max(np.abs(nt))), float(np.max(nu_mol)), 1e-4)
+        eps_nt = 1e-7 * np.maximum(
+            np.maximum(np.max(np.abs(nt), axis=1), np.max(nu_mol, axis=1)), 1e-4
+        )[:, None]  # (E, 1)
         for a in range(N):
             dnt = ctx.N[:, a][None, :] * eps_nt
-            dgnt = ctx.grad_N[:, :, a, :] * eps_nt
+            dgnt = ctx.grad_N[:, :, a, :] * eps_nt[..., None]
             rp = self._sa_residual_blocks(ctx, v, grad_v, nt + dnt, grad_nt + dgnt, d_w, nu_mol)
             rm = self._sa_residual_blocks(ctx, v, grad_v, nt - dnt, grad_nt - dgnt, d_w, nu_mol)
             Ke[:, n_v:, n_v + a] = (rp - rm) / (2.0 * eps_nt)
@@ -1276,12 +1278,12 @@ class KOmegaSSTForm(WeakForm):
 
         Ke = np.zeros((E, n_edof, n_edof), dtype=np.float64)
 
-        def _write_col(col_idx: int, rk_p, rw_p, rk_m, rw_m, eps_step: float) -> None:
+        def _write_col(col_idx: int, rk_p, rw_p, rk_m, rw_m, eps_step: NDArray[np.float64]) -> None:
             inv_2e = 0.5 / eps_step
             Ke[:, n_v : n_v + N, col_idx] = (rk_p - rk_m) * inv_2e
             Ke[:, n_v + N :, col_idx] = (rw_p - rw_m) * inv_2e
 
-        eps_v = 1e-7 * max(float(np.max(np.abs(v))), 1.0)
+        eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
         for a in range(N):
             na = ctx.N[:, a][None, :]
             gna = ctx.grad_N[:, :, a, :]
@@ -1289,7 +1291,7 @@ class KOmegaSSTForm(WeakForm):
                 dv = np.zeros_like(v)
                 dv[..., comp] = na * eps_v
                 dgv = np.zeros_like(grad_v)
-                dgv[:, :, comp, :] = gna * eps_v
+                dgv[:, :, comp, :] = gna * eps_v[..., None]
                 rkp, rwp = self._sst_residual_blocks(
                     ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
                 )
@@ -1298,11 +1300,11 @@ class KOmegaSSTForm(WeakForm):
                 )
                 _write_col(a * d + comp, rkp, rwp, rkm, rwm, eps_v)
 
-        eps_k = 1e-7 * max(float(np.max(np.abs(k_val))), 1e-4)
-        eps_w = 1e-7 * max(float(np.max(np.abs(w_val))), 1.0)
+        eps_k = 1e-7 * np.maximum(np.max(np.abs(k_val), axis=1), 1e-4)[:, None]  # (E, 1)
+        eps_w = 1e-7 * np.maximum(np.max(np.abs(w_val), axis=1), 1.0)[:, None]  # (E, 1)
         for a in range(N):
             dk = ctx.N[:, a][None, :] * eps_k
-            dgk = ctx.grad_N[:, :, a, :] * eps_k
+            dgk = ctx.grad_N[:, :, a, :] * eps_k[..., None]
             rkp, rwp = self._sst_residual_blocks(
                 ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol
             )
@@ -1312,7 +1314,7 @@ class KOmegaSSTForm(WeakForm):
             _write_col(n_v + a, rkp, rwp, rkm, rwm, eps_k)
 
             dw = ctx.N[:, a][None, :] * eps_w
-            dgw = ctx.grad_N[:, :, a, :] * eps_w
+            dgw = ctx.grad_N[:, :, a, :] * eps_w[..., None]
             rkp, rwp = self._sst_residual_blocks(
                 ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol
             )

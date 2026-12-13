@@ -85,8 +85,10 @@ def _compute_nedelec_basis(
     tangents: Optional[NDArray[np.float64]] = None,
 ) -> Tuple[NDArray[np.float64], Optional[NDArray[np.float64]]]:
     """Compute Whitney 1-form H(curl) edge basis ``(E, Q, n_edges, d)`` and curl."""
-    if cell_type not in _CELL_EDGES:
-        raise ValueError(f"Unsupported edge element topology '{cell_type}'.")
+    if cell_type not in ("tri3", "tet4"):
+        raise ValueError(
+            f"Whitney H(curl) edge basis is only supported on simplex elements ('tri3', 'tet4'), got '{cell_type}'."
+        )
     local_edges = _CELL_EDGES[cell_type]
     gN_phys = np.einsum("eqar,eqrd->eqad", grad_N, tangents) if tangents is not None else grad_N
     E, Q, _N, d = gN_phys.shape
@@ -680,6 +682,11 @@ class Assembler:
                 needs_row_mask = True
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Re = np.ascontiguousarray(batch.weak_form.compute_element_residual(ctx), dtype=np.float64)
+            if Re.shape != batch.elem_dofs.shape:
+                raise ValueError(
+                    f"WeakForm '{batch.weak_form.name}' returned residual shape {Re.shape}, "
+                    f"expected {batch.elem_dofs.shape}."
+                )
             scatter_colored_vector_numba(
                 R, Re, batch.elem_dofs, batch.color_offsets, batch.color_elems
             )
@@ -690,6 +697,11 @@ class Assembler:
                 needs_row_mask = True
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Re = np.ascontiguousarray(fbatch.weak_form.compute_element_residual(fctx), dtype=np.float64)
+            if Re.shape != fbatch.elem_dofs.shape:
+                raise ValueError(
+                    f"Facet WeakForm '{fbatch.weak_form.name}' returned residual shape {Re.shape}, "
+                    f"expected {fbatch.elem_dofs.shape}."
+                )
             scatter_colored_vector_numba(
                 R, Re, fbatch.elem_dofs, fbatch.color_offsets, fbatch.color_elems
             )
@@ -716,6 +728,11 @@ class Assembler:
                 needs_row_mask = True
             ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
+            exp_k = (batch.elem_dofs.shape[0], batch.elem_dofs.shape[1], batch.elem_dofs.shape[1])
+            if Ke.shape != exp_k:
+                raise ValueError(
+                    f"WeakForm '{batch.weak_form.name}' returned Jacobian shape {Ke.shape}, expected {exp_k}."
+                )
             scatter_colored_matrix_numba(
                 data, Ke, batch.elem_to_csr, batch.color_offsets, batch.color_elems
             )
@@ -726,6 +743,11 @@ class Assembler:
                 needs_row_mask = True
             fctx = self._build_facet_context(fbatch, u=u, time=time)
             Ke = np.ascontiguousarray(fbatch.weak_form.compute_element_jacobian(fctx), dtype=np.float64)
+            exp_fk = (fbatch.elem_dofs.shape[0], fbatch.elem_dofs.shape[1], fbatch.elem_dofs.shape[1])
+            if Ke.shape != exp_fk:
+                raise ValueError(
+                    f"Facet WeakForm '{fbatch.weak_form.name}' returned Jacobian shape {Ke.shape}, expected {exp_fk}."
+                )
             scatter_colored_matrix_numba(
                 data, Ke, fbatch.elem_to_csr, fbatch.color_offsets, fbatch.color_elems
             )
@@ -755,6 +777,13 @@ class Assembler:
             Ke, Re = batch.weak_form.compute_element_system(ctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
             Re_c = np.ascontiguousarray(Re, dtype=np.float64)
+            exp_r = batch.elem_dofs.shape
+            exp_k = (exp_r[0], exp_r[1], exp_r[1])
+            if Re_c.shape != exp_r or Ke_c.shape != exp_k:
+                raise ValueError(
+                    f"WeakForm '{batch.weak_form.name}' returned system shapes ({Ke_c.shape}, {Re_c.shape}), "
+                    f"expected ({exp_k}, {exp_r})."
+                )
             scatter_colored_system_numba(
                 data,
                 R,

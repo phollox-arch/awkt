@@ -210,7 +210,7 @@ class SegregatedCoupledSolver:
                 ref_norm = rnorm
             history.append(rnorm)
             if callback is not None:
-                callback(it, rnorm, u)
+                callback(it, rnorm, u.copy())
 
             if _is_residual_converged(rnorm, ref_norm, self.atol, self.rtol, it):
                 converged = True
