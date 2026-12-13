@@ -27,7 +27,7 @@ Observed output:
 Runs two structural manifold simulations on reduced-dimensional geometries (`manifold_dim = 1` and `manifold_dim = 2` embedded in 3D):
 
 1. **3D Steel Pipe (`PipeStructuralForm`)**: `4.0` m `line2` cantilever along `x` (`outer_diameter = 0.15` m, `wall_thickness = 0.008` m, `internal_pressure = 5.0` MPa, `E = 200` GPa, `distributed_load = [0, 0, -1200]` N/m). Evaluates both bending deflection (`-21.343 mm` at tip) and Lamé hoop stress (`44.52 MPa`), writing `examples/results/beam_pipe_shell/pipe_3d.vtu`.
-2. **3D Aluminum Shell Plate (`MindlinShellForm`)**: `2.0 x 0.8` m `quad4` plate in 3D (`thickness = 0.03` m, `E = 70` GPa, `nu = 0.33`) clamped along `x = 0` under uniform pressure `-2500` Pa. Recovers vertical tip deflection (`-30.209 mm`) using selective reduced 1-point shear integration, writing `examples/results/beam_pipe_shell/shell_3d.vtu`.
+2. **3D Aluminum Shell Plate (`MindlinShellForm`)**: `2.0 x 0.8` m `quad4` plate in 3D (`thickness = 0.03` m, `E = 70` GPa, `nu = 0.33`) clamped along `x = 0` under uniform pressure `-2500` Pa. Recovers vertical tip deflection (`-30.173 mm`) using Bathe–Dvorkin MITC4 assumed transverse shear (locking-free and hourglass-free), writing `examples/results/beam_pipe_shell/shell_3d.vtu`.
 
 ```bash
 PYTHONPATH=.:src .venv/bin/python examples/beam_pipe_shell_structures.py
@@ -37,20 +37,34 @@ PYTHONPATH=.:src .venv/bin/python examples/beam_pipe_shell_structures.py
 
 ## 3. Hemispherical Dome Crane Lift — 3 vs. 5 Anchors (`dome_crane_lift_shell.py`)
 
-- **Domain & Mesh**: `20` m diameter (`R = 10.0` m), `12` mm thick S235 steel hemisphere (`sigma_y = 235` MPa) carrying `17.5` kN/m² total surface weight (`1440` `tri3` Mindlin shell elements + `point` lug anchor sets on the rim `phi = 90°` and on a mid-latitude ring `phi = 67.5°`).
-- **Physics & Stress Recovery**: `MindlinShellForm("u", domains=("dome",), ...)` with pinned crane clevis constraints `(u_x, u_y, u_z) = 0` at 3 (`120°` spacing) vs. 5 (`72°` spacing) anchor points, plus `compute_shell_stress` to recover outer-fiber von Mises lifting stress and yield utilization (`von_mises / sigma_y`).
+### Engineering Background
+During refinery turnarounds, cyclone replacements, or large storage-tank erections, heavy hemispherical steel heads/roofs must be lifted by crane cables attached to discrete lifting lugs. Concentrating the entire dead weight of the shell (plus attached refractory/cladding) onto a small number of perimeter lugs causes severe local bending and rim ovalization—risking local yielding near the lugs or excessive base-rim out-of-roundness that complicates re-welding onto the cylindrical vessel body. Parametric FEA studies of hemispherical regenerator head lifting maneuvers—such as [*Garrido, Casanova, & Graciano, 2013*](../references.md#garrido-casanova-and-graciano-2013) and [*Graciano-Gallego & Casanova, 2022*](../references.md#graciano-gallego-and-casanova-2022)—demonstrate how increasing the number of lifting cables and relocating anchor points away from the free base edge dramatically reduces peak stresses and rim distortion.
+
+![Hemispherical dome crane lift schematic showing rim vs. mid-ring anchors and 3 vs. 5 cable layouts](../../assets/dome_crane_lift_schematic.svg)
+
+### Problem Setup
+- **Geometry & Material**: `20.0` m diameter (`R = 10.0` m), `12` mm thick S235 structural steel hemisphere (`E = 200` GPa, `ν = 0.3`, yield strength `σ_y = 235` MPa).
+- **Load**: `17.5` kN/m² total downward surface gravity load (steel shell self-weight plus `16.5` kN/m² insulated cladding/refractory dead load).
+- **Mesh & Boundary Conditions**: `1440` `tri3` Mindlin–Reissner shell elements (`12` latitude rings × `60` circumferential divisions, divisible by `lcm(3, 5) = 15` so both 3- and 5-lug patterns land on exact mesh vertices). Pinned crane clevis constraints `(u_x, u_y, u_z) = 0` (rotations free) are compared across four lifting layouts:
+  1. **`rim_3` (3 cables at base rim, `φ = 90°`, `120°` spacing)**: Long unsupported perimeter spans concentrate bending and membrane reactions at the 3 lugs, pushing peak outer-fiber von Mises stress to `231.61` MPa (`SF = 1.01`, critically close to yield).
+  2. **`rim_5` (5 cables at base rim, `φ = 90°`, `72°` spacing)**: Adding two lifting cables cuts both individual lug reaction and circumferential span, reducing peak stress by ~44% (`128.92` MPa, `SF = 1.82`) and sag by ~73%.
+  3. **`ring_3` (3 cables moved inward to `φ = 67.5°`)**: Relocating the same 3 lugs onto a mid-latitude lifting ring relieves free-edge rim bending (`122.36` MPa, `SF = 1.92`).
+  4. **`ring_5` (5 cables on mid-latitude ring, `φ = 67.5°`)**: Optimal layout keeping peak stress well below yield (`67.92` MPa, `SF = 3.46`) with minimal sag (`1.66` mm).
 
 ```bash
 PYTHONPATH=.:src .venv/bin/python examples/dome_crane_lift_shell.py
 ```
 
-Observed comparison:
-- **3 anchors @ rim (`phi = 90°`)**: `peak_vm = 231.61 MPa` (`SF = 1.01`, critically close to yield!), `max_sag = 11.29 mm`
-- **5 anchors @ rim (`phi = 90°`)**: `peak_vm = 128.92 MPa` (`SF = 1.82`), `max_sag = 3.05 mm`
-- **3 anchors @ mid-ring (`phi = 67.5°`)**: `peak_vm = 122.36 MPa` (`SF = 1.92`), `max_sag = 7.68 mm`
-- **5 anchors @ mid-ring (`phi = 67.5°`)**: `peak_vm = 67.92 MPa` (`SF = 3.46`), `max_sag = 1.66 mm`
+### Observed Comparison
 
-Writes `dome_rim_3.vtu`, `dome_rim_5.vtu`, `dome_ring_3.vtu`, and `dome_ring_5.vtu` to `examples/results/dome_crane_lift_shell/`.
+| Configuration | Anchor Latitude (`φ`) | Cables (Spacing) | Peak von Mises | Safety Factor (`σ_y / σ_vm`) | Max Vertical Sag |
+| --- | --- | --- | --- | --- | --- |
+| `rim_3` | `90.0°` (base rim) | 3 (`120°`) | `231.61 MPa` | `1.01` (critical) | `11.29 mm` |
+| `rim_5` | `90.0°` (base rim) | 5 (`72°`) | `128.92 MPa` | `1.82` | `3.05 mm` |
+| `ring_3` | `67.5°` (mid-ring) | 3 (`120°`) | `122.36 MPa` | `1.92` | `7.68 mm` |
+| `ring_5` | `67.5°` (mid-ring) | 5 (`72°`) | `67.92 MPa` | `3.46` (optimal) | `1.66 mm` |
+
+Writes `dome_rim_3.vtu`, `dome_rim_5.vtu`, `dome_ring_3.vtu`, and `dome_ring_5.vtu` (each containing `displacement`, `membrane_stress`, `von_mises`, and `yield_utilization = von_mises / sigma_y`) to `examples/results/dome_crane_lift_shell/`.
 
 ---
 
@@ -108,7 +122,7 @@ Case 2 — U-shaped thermal expansion loop:
    - Here: `ΔL = 12×10^-6 × 20 × 120 = 0.0288` m (`28.8` mm).
    - If two rigid anchors refuse to let it grow, the pipe suffers blocked compressive strain `ε = -α · ΔT`, producing axial stress:
      `σ_axial = -E · α · ΔT = -200 GPa × 12×10^-6 × 120 = -288.0 MPa`
-   - Combined with internal-pressure hoop stress (`σ_h ≈ 45.4` MPa), total von Mises stress jumps to **`313.2` MPa**, exceeding the `240` MPa yield strength (`SF = 0.77` → yields/buckles).
+   - Combined with internal-pressure hoop stress (`σ_h ≈ 45.4` MPa) and closed-end longitudinal pressure tension (`σ_lp ≈ +20.8` MPa), total von Mises stress jumps to **`292.7` MPa**, exceeding the `240` MPa yield strength (`SF = 0.82` → yields/buckles).
 
 2. **Turn axial blockage into gentle leg bending (`H` — leg height)**:
    - Adding a sideways U-loop inserts two vertical legs of height `H`. As the two straight horizontal runs expand inward toward the loop by `ΔL / 2` each, those two legs act like **guided cantilevers** whose tips deflect sideways by `δ = ΔL / 2` without rotating.
@@ -125,8 +139,8 @@ Case 2 — U-shaped thermal expansion loop:
 ### Observed Results
 ```text
 Free thermal expansion DeltaL = 28.8 mm (L=20 m, DeltaT=120 K)
-Straight pipe: axial=[-288.0, -288.0] MPa | hoop=45.4 MPa | max_vm=313.2 MPa (SF=0.77 -> YIELDS)
-U-loop (W=5.0m, H=3.5m): axial=[-0.3, 0.0] MPa | max_bend=20.3 MPa | max_vm=58.6 MPa (SF=4.10 -> SAFE)
+Straight pipe: axial=[-288.0, -288.0] MPa | hoop=45.4 MPa | max_vm=292.7 MPa (SF=0.82 -> YIELDS)
+U-loop (W=5.0m, H=3.5m): axial=[-0.3, 0.0] MPa | max_bend=20.3 MPa | max_vm=45.4 MPa (SF=5.29 -> SAFE)
 ```
 
 ### Run

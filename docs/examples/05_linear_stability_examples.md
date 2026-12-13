@@ -68,12 +68,12 @@ Ta =   5500 (Re_i = 165.8, omega = 33.17 rad/s) | lam_crit = +2.9768 +0.0000j [U
 Critical Taylor onset detected near Ta_c = 4419.4
 
 Growing finite-amplitude 3D Taylor vortices via TransientSolver at Ta = 5500...
-Transient snapshot max |v_z| = 0.09075 m/s
+Transient snapshot max |v_z| = 0.09492 m/s
 Polishing steady nonlinear Taylor-vortex equilibrium via NewtonRaphsonSolver at Ta = 5500...
-Steady vortex equilibrium max |v_z| = 0.09143 m/s (||R|| = 1.953e-19 in 3 iters)
+Steady vortex equilibrium max |v_z| = 0.09576 m/s (||R|| = 2.366e-19 in 3 iters)
 ```
 
-The purely real growth rate crosses zero near `Ta_c = 4419.4` (above the idealized `1708` infinite narrow-gap limit due to finite gap `η = 0.833`, `nt = 12` polygon faceting, and `MRF` relative-frame SUPG damping), transient evolution saturates 3D toroidal rolls, and direct `NewtonRaphsonSolver` polish converges to machine precision (`||R|| = 1.953e-19`, `max |v_z| = 0.09143 m/s`) right on the steady Taylor-vortex equilibrium.
+The purely real growth rate crosses zero near `Ta_c = 4419.4` (above the idealized `1708` infinite narrow-gap limit due to finite gap `η = 0.833`, coarse `nt = 12` polygon faceting, and equal-order `hex8` SUPG/PSPG artificial damping; mixed-order Taylor–Hood elements are on the Roadmap for stabilization-free LSA), transient evolution saturates 3D toroidal rolls, and direct `NewtonRaphsonSolver` polish converges to machine precision (`||R|| = 2.366e-19`, `max |v_z| = 0.09576 m/s`) right on the steady Taylor-vortex equilibrium.
 
 - **Exports (`examples/results/taylor_couette_stability_3d/`) & ParaView tips**:
   - `taylor_couette_laminar_Ta1500.vtu`: subcritical circular Couette reference (`radial_velocity ≈ 0`, `axial_velocity ≈ 0`).

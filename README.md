@@ -75,6 +75,9 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 
 ## Roadmap: features still to be included
 
+- **Mixed-order Taylor–Hood elements (`P2–P1`, `Q2–Q1`)**: Support distinct polynomial orders per field on the same mesh block (e.g. quadratic velocity + linear pressure) for LBB-stable, stabilization-free Navier–Stokes and linear stability analysis (LSA) without PSPG artificial damping.
+- Vortex and eddy visualization: Q-criteria, lambda2, Delta criterion.
+- Finite-time Lyapunov exponents (FTLE) computation.
 - **Adaptive time-stepping & temporal error control** (`TransientSolver` adaptive `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations)
 - **JIT-compiled material properties & Numba weak-form kernels** (`@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes, extending the existing cached `CoolProp` table optimization)
 - Spectral elements (GLL/Gauss-Lobatto-Legendre)

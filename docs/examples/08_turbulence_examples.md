@@ -27,16 +27,16 @@ python examples/les_taylor_green_3d.py
 - **Domain & Operating Point**:
   - 1:2 expansion geometry matching [`examples/backward_facing_step.py`](../../examples/backward_facing_step.py): upstream inlet `[0, 2] × [0.5, 1.0]` m (`h_in = 0.5 m`), step height `s = 0.5 m`, downstream channel `[2, 12] × [0.0, 1.0]` m.
   - `ρ = 1.0 kg/m³`, `μ = 5.0e-5 Pa·s`, turbulent `1/7`-th power-law inlet (`U_mean = 1.0 m/s`), giving `Re_Dh = 20,000` (`Re_s = 10,000`).
-  - Exact nearest-wall distance computed via `make_wall_distance_callable` and `compute_wall_distance` (`cKDTree` over all wall nodes and facet centroids).
+  - Exact nearest-wall Euclidean distance computed via `make_wall_distance_callable` and `compute_wall_distance` (Numba point-to-segment / point-to-triangle facet projection with `cKDTree` AABB pruning).
 - **Two Formulations Compared**:
-  1. **Wall-resolved Spalart–Allmaras (SA-negative)** on a `tanh` wall-clustered `48×24` `quad4` grid with no-slip walls (`v = 0`, `ν_tilde = 0`). Solved via `SegregatedCoupledSolver` warm-start (`11` outer iterations at `μ = 5.0e-4`) followed by viscosity continuation (`μ = 5.0e-4 → 1.5e-4 → 5.0e-5`) polished monolithically by `NewtonRaphsonSolver`:
-     - Final coupled residual: `||R|| = 1.58e-13`
-     - Downstream reattachment length: `(x_r - x_step) / s = 6.20` (closely matching experimental [*Driver & Seegmiller, 1985*](../references.md#driver-and-seegmiller-1985) BFS benchmarks ~ `6.26`)
-     - Peak eddy-viscosity ratio: `max(μ_t / μ) = 172.5`
-  2. **Reichardt Wall-Law Spalart–Allmaras** (`TurbulentWallLawBCForm` using [*Reichardt, 1951*](../references.md#reichardt-1951), `y_wall = 0.015 m`, `normal_penalty = 500.0`) on an ungraded uniform `46×20` `quad4` mesh without no-slip Dirichlet clustering:
-     - Final coupled residual: `||R|| = 2.17e-12`
-     - Reattachment length: `(x_r - x_step) / s = 9.39` (reflecting equilibrium log-law wall shear near the sharp separation edge vs. wall-resolved integration)
-     - Peak eddy-viscosity ratio: `max(μ_t / μ) = 178.9`
+  1. **Wall-resolved Spalart–Allmaras (SA-negative)** on a `tanh` wall-clustered `48×24` `quad4` grid with no-slip walls (`v = 0`, `ν_tilde = 0`). Solved via `SegregatedCoupledSolver` warm-start (`20` outer iterations at `μ = 5.0e-4`) followed by 5-stage viscosity continuation (`μ = 5.0e-4 → 2.0e-4 → 1.0e-4 → 7.0e-5 → 5.0e-5`) polished monolithically by `NewtonRaphsonSolver`:
+     - Final coupled residual: `||R|| = 1.17e-13`
+     - Downstream reattachment length: `(x_r - x_step) / s = 8.95` (on this coarse `48×24` Q1 mesh; experimental [*Driver & Seegmiller, 1985*](../references.md#driver-and-seegmiller-1985) BFS benchmarks report ~ `6.26` on finer grids)
+     - Peak eddy-viscosity ratio: `max(μ_t / μ) = 175.4`
+  2. **Reichardt Wall-Law Spalart–Allmaras** (`TurbulentWallLawBCForm` using [*Reichardt, 1951*](../references.md#reichardt-1951), `y_wall = 0.025 m` at the first-cell center, `normal_penalty = 500.0`) on an ungraded uniform `46×20` `quad4` mesh without no-slip Dirichlet clustering:
+     - Final coupled residual: `||R|| = 1.89e-06`
+     - Reattachment length: `(x_r - x_step) / s = 10.61` (reflecting equilibrium log-law wall shear near the sharp separation edge vs. wall-resolved integration)
+     - Peak eddy-viscosity ratio: `max(μ_t / μ) = 175.5`
 - **Model Notes (SA-negative vs. `k–ω SST`)**:
   - `SpalartAllmarasForm` implements the smooth `C¹` SA-negative branch ([*Spalart & Allmaras, 1992*](../references.md#spalart-and-allmaras-1992); [*Allmaras, Johnson, & Spalart, 2012*](../references.md#allmaras-johnson-and-spalart-2012)), enabling unconstrained coupled `NewtonRaphsonSolver` convergence even near sharp re-entrant step corners.
   - [`KOmegaSSTForm`](../../src/awkt/weak_forms/turbulence.py) (`tests/test_turbulence.py`) implements the two-equation SST closure ([*Menter, Kuntz, & Langtry, 2003*](../references.md#menter-kuntz-and-langtry-2003)) with algebraically singularity-free `ω`-production (`S²`) and excels when positive `k, ω` bounds are maintained (`SegregatedCoupledSolver` + Newton polish on channel flows).

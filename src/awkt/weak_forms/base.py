@@ -74,6 +74,9 @@ class ElementEvalContext:
     tangents: Optional[NDArray[np.float64]] = None
     edge_basis: Optional[Dict[str, NDArray[np.float64]]] = None
     edge_curl: Optional[Dict[str, NDArray[np.float64]]] = None
+    polynomial_order: int = 1
+    hess_N: Optional[NDArray[np.float64]] = None
+    field_hessians: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
 
 
 @dataclass

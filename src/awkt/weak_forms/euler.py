@@ -157,7 +157,8 @@ class IncompressibleEulerForm(WeakForm):
     ]:
         """Compute ``(tau_supg, dtau_supg_dv, tau_pspg, dtau_pspg_dv, tau_lsic, dtau_lsic_dv)``."""
         vol = np.sum(ctx.jxw, axis=1)  # (E,)
-        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]  # (E, 1)
+        p_ord = float(max(ctx.polynomial_order, 1))
+        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None] / p_ord  # (E, 1)
         v_sq = np.sum(v * v, axis=-1)  # (E, Q)
         s = v_sq + self.v_ref * self.v_ref
         v_reg = np.sqrt(s)
@@ -223,6 +224,13 @@ class IncompressibleEulerForm(WeakForm):
         conv = np.einsum("eqj,eqij->eqi", v_conv, grad_v)  # (E, Q, d)
         div_v = np.einsum("eqii->eq", grad_v)  # (E, Q)
         r_m = rho[..., None] * conv + grad_p - bf
+        lap_N: Optional[NDArray[np.float64]] = None
+        if mu is not None and ctx.hess_N is not None and self.vel_field in ctx.field_hessians:
+            H_v = ctx.field_hessians[self.vel_field]  # (E, Q, d, d, d): d^2 v_i / (dx_j dx_k)
+            lap_v = np.einsum("eqikk->eqi", H_v)
+            grad_div_v = np.einsum("eqkik->eqi", H_v)
+            r_m = r_m - mu[..., None] * (lap_v + grad_div_v)
+            lap_N = np.einsum("eqakk->eqa", ctx.hess_N)
         coriolis: Optional[NDArray[np.float64]] = None
         if W_omega is not None:
             coriolis = np.einsum("eqij,eqj->eqi", W_omega, v)
@@ -307,9 +315,19 @@ class IncompressibleEulerForm(WeakForm):
                         K_vv += np.einsum(
                             "eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, W_omega, ctx.N, ctx.jxw
                         )
+                    if mu is not None and lap_N is not None and ctx.hess_N is not None:
+                        k_supg_v_diag = np.einsum(
+                            "eq,eq,eqa,eqb,eq->eab", tau_supg, mu, v_dot_gN, lap_N, ctx.jxw
+                        )
+                        for i in range(d):
+                            K_vv[:, :, i, :, i] -= k_supg_v_diag
+                        K_vv -= np.einsum(
+                            "eq,eq,eqa,eqbij,eq->eaibj", tau_supg, mu, v_dot_gN, ctx.hess_N, ctx.jxw
+                        )
                     if dmu_over_gdot is not None and eps_visc is not None and mu is not None:
                         vol_s = np.sum(ctx.jxw, axis=1)
-                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None]
+                        p_ord = float(max(ctx.polynomial_order, 1))
+                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None] / p_ord
                         c_visc = 32.0 * mu / ((rho * h_s * h_s) ** 2)
                         dtau_supg_dg = -0.5 * tau_supg * c_visc / self._last_denom_sq * (2.0 * dmu_over_gdot)
                         e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
@@ -330,9 +348,29 @@ class IncompressibleEulerForm(WeakForm):
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
                     if W_omega is not None:
                         K_pv += np.einsum("eq,eqai,eqij,qb,eq->eabj", tau_pspg, ctx.grad_N, W_omega, ctx.N, ctx.jxw)
+                    if mu is not None and lap_N is not None and ctx.hess_N is not None:
+                        K_pv -= np.einsum(
+                            "eq,eq,eq,eqaj,eqb,eq->eabj",
+                            tau_pspg,
+                            inv_rho,
+                            mu,
+                            ctx.grad_N,
+                            lap_N,
+                            ctx.jxw,
+                        )
+                        K_pv -= np.einsum(
+                            "eq,eq,eq,eqai,eqbij,eq->eabj",
+                            tau_pspg,
+                            inv_rho,
+                            mu,
+                            ctx.grad_N,
+                            ctx.hess_N,
+                            ctx.jxw,
+                        )
                     if dmu_over_gdot is not None and eps_visc is not None and mu is not None:
                         vol_s = np.sum(ctx.jxw, axis=1)
-                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None]
+                        p_ord = float(max(ctx.polynomial_order, 1))
+                        h_s = np.power(np.maximum(vol_s, 1e-30), 1.0 / d)[:, None] / p_ord
                         c_visc = 32.0 * mu / ((rho * h_s * h_s) ** 2)
                         dtau_pspg_dg = -0.5 * tau_pspg * c_visc / self._last_denom_sq * (2.0 * dmu_over_gdot)
                         e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)

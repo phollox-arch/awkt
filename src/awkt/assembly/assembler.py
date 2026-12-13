@@ -75,6 +75,8 @@ class _AssemblyBatch:
     edge_basis: Optional[Dict[str, NDArray[np.float64]]] = None
     edge_curl: Optional[Dict[str, NDArray[np.float64]]] = None
     edge_dofs_map: Optional[Dict[str, NDArray[np.int64]]] = None
+    polynomial_order: int = 1
+    hess_N: Optional[NDArray[np.float64]] = None
 
 
 def _compute_nedelec_basis(
@@ -333,6 +335,26 @@ class Assembler:
                                     edge_curl_dict[fn] = cW_e
                                 edge_dofs_dict[fn] = f_edofs
 
+                    hess_N: Optional[NDArray[np.float64]] = None
+                    if (
+                        not wf.is_boundary
+                        and ref_elem.ref_dim == geometry.spatial_dim
+                        and ref_elem.polynomial_order >= 2
+                        and grad_N is not None
+                    ):
+                        # Physical Hessian d^2 N_a / (dx_j dx_k) via isoparametric chain rule
+                        d2N_ref = np.ascontiguousarray(ref_elem.shape_hessians(xi), dtype=np.float64)  # (Q, N, d, d)
+                        X_e = geometry.coords[conn]  # (E, N, d)
+                        J_mat = np.einsum("eal,qam->eqlm", X_e, dN_ref)  # (E, Q, d, d): dx_l / dxi_m
+                        J_inv = np.linalg.inv(J_mat)  # (E, Q, d, d): dxi_m / dx_j
+                        d2x_dxi2 = np.einsum("eal,qamn->eqlmn", X_e, d2N_ref)  # (E, Q, d, d, d)
+                        corr = np.einsum("eqal,eqlmn->eqamn", grad_N, d2x_dxi2)  # (E, Q, N, d, d)
+                        diff_ref = d2N_ref[None, :, :, :, :] - corr  # (E, Q, N, d, d)
+                        hess_N = np.ascontiguousarray(
+                            np.einsum("eqmj,eqnk,eqamn->eqajk", J_inv, J_inv, diff_ref),
+                            dtype=np.float64,
+                        )
+
                     color_offsets, color_elems = greedy_element_coloring(edofs, dof_manager.n_dofs)
                     pending.append(
                         (
@@ -354,6 +376,8 @@ class Assembler:
                             edge_basis_dict,
                             edge_curl_dict,
                             edge_dofs_dict,
+                            ref_elem.polynomial_order,
+                            hess_N,
                         )
                     )
 
@@ -379,6 +403,8 @@ class Assembler:
             edge_basis_dict,
             edge_curl_dict,
             edge_dofs_dict,
+            poly_order,
+            hess_N,
         ) in pending:
             slots = map_elem_to_csr_numba(edofs, self.pattern.indptr, self.pattern.indices)
             self._batches.append(
@@ -402,6 +428,8 @@ class Assembler:
                     edge_basis=edge_basis_dict,
                     edge_curl=edge_curl_dict,
                     edge_dofs_map=edge_dofs_dict,
+                    polynomial_order=poly_order,
+                    hess_N=hess_N,
                 )
             )
 
@@ -538,6 +566,17 @@ class Assembler:
             u = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
 
         field_values, field_gradients = self._interpolate_fields(batch, u, compute_gradients=True)
+        field_hessians: Dict[str, NDArray[np.float64]] = {}
+        if batch.hess_N is not None:
+            for fname in batch.weak_form.fields:
+                fld = self.dof_manager.fields[fname]
+                if fld.location == "nodal":
+                    table = self.dof_manager.node_dofs[fname]
+                    u_elem = u[table[batch.connectivity]]
+                    if fld.n_components == 1:
+                        field_hessians[fname] = np.einsum("ea,eqajk->eqjk", u_elem[:, :, 0], batch.hess_N)
+                    else:
+                        field_hessians[fname] = np.einsum("eac,eqajk->eqcjk", u_elem, batch.hess_N)
         field_values_prev: Dict[str, NDArray[np.float64]] = {}
         if u_prev is not None:
             field_values_prev, _ = self._interpolate_fields(batch, u_prev, compute_gradients=False)
@@ -562,6 +601,9 @@ class Assembler:
             tangents=batch.tangents,
             edge_basis=batch.edge_basis,
             edge_curl=batch.edge_curl,
+            polynomial_order=batch.polynomial_order,
+            hess_N=batch.hess_N,
+            field_hessians=field_hessians,
         )
 
     def _eval_facet_field_trace(

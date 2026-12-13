@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" width="760" height="270" font-family="system-ui, -apple-system, sans-serif">
+  <rect width="760" height="270" fill="#ffffff" rx="6"/>
+  <style>
+    .title { font-size: 13px; font-weight: 600; fill: #1e293b; }
+    .label { font-size: 11px; fill: #334155; }
+    .dim { font-size: 10.5px; fill: #475569; }
+    .shell { fill: none; stroke: #1e293b; stroke-width: 2.2; }
+    .dashed { fill: none; stroke: #64748b; stroke-width: 1.2; stroke-dasharray: 4 3; }
+    .cable-rim { stroke: #dc2626; stroke-width: 1.4; stroke-dasharray: 5 3; }
+    .cable-ring { stroke: #0284c7; stroke-width: 1.6; }
+    .lug-rim { fill: #dc2626; }
+    .lug-ring { fill: #0284c7; }
+    .axis { stroke: #94a3b8; stroke-width: 1; stroke-dasharray: 6 3 1.5 3; }
+  </style>
+
+  <!-- Panel 1: Side Elevation -->
+  <text x="145" y="22" text-anchor="middle" class="title">Side Elevation (R = 10 m, t = 12 mm)</text>
+  <!-- Centerline -->
+  <line x1="145" y1="36" x2="145" y2="232" class="axis"/>
+  <!-- Crane hook -->
+  <circle cx="145" cy="48" r="4" fill="#1e293b"/>
+  <text x="155" y="51" class="dim">Crane hook</text>
+
+  <!-- Hemisphere arc: center (145, 215), R=95 -->
+  <path d="M 50 215 A 95 95 0 0 1 240 215" class="shell"/>
+  <line x1="50" y1="215" x2="240" y2="215" class="dashed"/>
+
+  <!-- Mid-latitude ring at phi = 67.5 deg: sin=0.9239, cos=0.3827 -> dx=87.8, dy=36.4 -> (57.2, 178.6) & (232.8, 178.6) -->
+  <line x1="57.2" y1="178.6" x2="232.8" y2="178.6" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="3 3"/>
+
+  <!-- Cables to rim (phi=90) -->
+  <line x1="145" y1="48" x2="50" y2="215" class="cable-rim"/>
+  <line x1="145" y1="48" x2="240" y2="215" class="cable-rim"/>
+  <!-- Cables to mid-ring (phi=67.5) -->
+  <line x1="145" y1="48" x2="57.2" y2="178.6" class="cable-ring"/>
+  <line x1="145" y1="48" x2="232.8" y2="178.6" class="cable-ring"/>
+
+  <!-- Lugs -->
+  <circle cx="50" cy="215" r="4.5" class="lug-rim"/>
+  <circle cx="240" cy="215" r="4.5" class="lug-rim"/>
+  <circle cx="57.2" cy="178.6" r="4.5" class="lug-ring"/>
+  <circle cx="232.8" cy="178.6" r="4.5" class="lug-ring"/>
+
+  <!-- Gravity arrows -->
+  <line x1="115" y1="140" x2="115" y2="162" stroke="#475569" stroke-width="1.3"/>
+  <polygon points="115,166 111.5,159 118.5,159" fill="#475569"/>
+  <line x1="175" y1="140" x2="175" y2="162" stroke="#475569" stroke-width="1.3"/>
+  <polygon points="175,166 171.5,159 178.5,159" fill="#475569"/>
+  <text x="145" y="156" text-anchor="middle" class="dim">q = 17.5 kN/m²</text>
+
+  <!-- Annotations -->
+  <text x="16" y="218" class="label" fill="#dc2626">φ=90°</text>
+  <text x="12" y="182" class="label" fill="#0284c7">φ=67.5°</text>
+  <text x="145" y="248" text-anchor="middle" class="dim">D = 20.0 m (base rim)</text>
+
+  <!-- Panel 2: Top Plan - 3 Lugs (120 deg) -->
+  <text x="415" y="22" text-anchor="middle" class="title">Top View: 3 Cables (120°)</text>
+  <circle cx="415" cy="135" r="78" class="shell"/>
+  <circle cx="415" cy="135" r="72" stroke="#0284c7" stroke-width="1.1" fill="none" stroke-dasharray="3 3"/>
+  <!-- 3 lugs at 90, 210, 330 deg -->
+  <line x1="415" y1="135" x2="415" y2="57" class="cable-rim"/>
+  <line x1="415" y1="135" x2="347.5" y2="174" class="cable-rim"/>
+  <line x1="415" y1="135" x2="482.5" y2="174" class="cable-rim"/>
+  <circle cx="415" cy="57" r="4.5" class="lug-rim"/>
+  <circle cx="347.5" cy="174" r="4.5" class="lug-rim"/>
+  <circle cx="482.5" cy="174" r="4.5" class="lug-rim"/>
+  <text x="415" y="236" text-anchor="middle" class="label">Rim: 231.6 MPa (SF 1.01)</text>
+  <text x="415" y="252" text-anchor="middle" class="label" fill="#0284c7">Ring: 122.4 MPa (SF 1.92)</text>
+
+  <!-- Panel 3: Top Plan - 5 Lugs (72 deg) -->
+  <text x="640" y="22" text-anchor="middle" class="title">Top View: 5 Cables (72°)</text>
+  <circle cx="640" cy="135" r="78" class="shell"/>
+  <circle cx="640" cy="135" r="72" stroke="#0284c7" stroke-width="1.1" fill="none" stroke-dasharray="3 3"/>
+  <!-- 5 lugs on inner ring r=72 at -90, -18, 54, 126, 198 deg -->
+  <line x1="640" y1="135" x2="640" y2="63" class="cable-ring"/>
+  <line x1="640" y1="135" x2="708.5" y2="112.8" class="cable-ring"/>
+  <line x1="640" y1="135" x2="682.3" y2="193.2" class="cable-ring"/>
+  <line x1="640" y1="135" x2="597.7" y2="193.2" class="cable-ring"/>
+  <line x1="640" y1="135" x2="571.5" y2="112.8" class="cable-ring"/>
+  <circle cx="640" cy="63" r="4.5" class="lug-ring"/>
+  <circle cx="708.5" cy="112.8" r="4.5" class="lug-ring"/>
+  <circle cx="682.3" cy="193.2" r="4.5" class="lug-ring"/>
+  <circle cx="597.7" cy="193.2" r="4.5" class="lug-ring"/>
+  <circle cx="571.5" cy="112.8" r="4.5" class="lug-ring"/>
+  <text x="640" y="236" text-anchor="middle" class="label">Rim: 128.9 MPa (SF 1.82)</text>
+  <text x="640" y="252" text-anchor="middle" class="label" fill="#0284c7">Ring: 67.9 MPa (SF 3.46)</text>
+</svg>

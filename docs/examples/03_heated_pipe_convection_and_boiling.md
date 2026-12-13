@@ -88,13 +88,13 @@ PYTHONPATH=.:src .venv/bin/python examples/pipe_boiling_coupled.py
 ```
 
 Observed output (`60 x 10` mesh, CoolProp 8.1.0 `Water` at `1 atm`):
-- Stage 1 (`q_0 = 2.5e5 W/m²`): converges in 5 Newton iterations (`||R|| = 2.235e-03`)
-- Stage 2 (`q_0 = 4.5e5 W/m²`): converges in 5 Newton iterations (`||R|| = 4.954e-06`)
-- `Enthalpy range: [4.050e+05, 3.538e+06] J/kg`
-- `Temperature range: [369.77, 796.57] K`
+- Stage 1 (`q_0 = 2.5e5 W/m²`): converges in 6 Newton iterations (`||R|| = 1.454e-04`)
+- Stage 2 (`q_0 = 4.5e5 W/m²`): converges in 4 Newton iterations (`||R|| = 1.924e-03`)
+- `Enthalpy range: [4.050e+05, 3.537e+06] J/kg`
+- `Temperature range: [369.77, 795.95] K`
 - `Vapor quality: [0.000, 1.000]` (spans subcooled liquid `0`, two-phase boiling `1`, and vapor `2`)
-- `Velocity range: [0.0000, 13.9106] m/s` (internal flow accelerates strongly downstream of boiling onset relative to the `0.0225 m/s` peak inlet speed)
-- `Pressure drop: 35.862 Pa`
+- `Velocity range: [0.0000, 13.8851] m/s` (internal flow accelerates strongly downstream of boiling onset relative to the `0.0225 m/s` peak inlet speed)
+- `Pressure drop: 35.900 Pa`
 - Exports `velocity`, `pressure`, `enthalpy`, `temperature`, `density`, `quality`, and `phase` to `examples/results/pipe_boiling_coupled/pipe_boiling_coupled.vtu`.
 
 ---

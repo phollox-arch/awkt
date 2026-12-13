@@ -26,17 +26,25 @@ from awkt.mesh.quadrature import get_quadrature
 from awkt.mesh.reference_elements import get_reference_element
 
 
-# Local corner node indices (matching reference_elements.py vertex ordering) per cell type
+# Local facet node indices (matching reference_elements.py ordering, corners first) per cell type
 _CELL_FACETS: Dict[str, Tuple[str, Tuple[Tuple[int, ...], ...]]] = {
     "line2": ("point", ((0,), (1,))),
     "line3": ("point", ((0,), (1,))),
     "tri3": ("line2", ((0, 1), (1, 2), (2, 0))),
-    "tri6": ("line2", ((0, 1), (1, 2), (2, 0))),
+    "tri6": ("line3", ((0, 1, 3), (1, 2, 4), (2, 0, 5))),
     "quad4": ("line2", ((0, 1), (1, 2), (2, 3), (3, 0))),
-    "quad8": ("line2", ((0, 1), (1, 2), (2, 3), (3, 0))),
-    "quad9": ("line2", ((0, 1), (1, 2), (2, 3), (3, 0))),
+    "quad8": ("line3", ((0, 1, 4), (1, 2, 5), (2, 3, 6), (3, 0, 7))),
+    "quad9": ("line3", ((0, 1, 4), (1, 2, 5), (2, 3, 6), (3, 0, 7))),
     "tet4": ("tri3", ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3))),
-    "tet10": ("tri3", ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3))),
+    "tet10": (
+        "tri6",
+        (
+            (0, 2, 1, 6, 5, 4),
+            (0, 1, 3, 4, 8, 7),
+            (1, 2, 3, 5, 9, 8),
+            (2, 0, 3, 6, 7, 9),
+        ),
+    ),
     "hex8": (
         "quad4",
         (
@@ -49,25 +57,25 @@ _CELL_FACETS: Dict[str, Tuple[str, Tuple[Tuple[int, ...], ...]]] = {
         ),
     ),
     "hex20": (
-        "quad4",
+        "quad8",
         (
-            (0, 3, 2, 1),
-            (4, 5, 6, 7),
-            (0, 1, 5, 4),
-            (1, 2, 6, 5),
-            (2, 3, 7, 6),
-            (3, 0, 4, 7),
+            (0, 3, 2, 1, 11, 10, 9, 8),
+            (4, 5, 6, 7, 12, 13, 14, 15),
+            (0, 1, 5, 4, 8, 17, 12, 16),
+            (1, 2, 6, 5, 9, 18, 13, 17),
+            (2, 3, 7, 6, 10, 19, 14, 18),
+            (3, 0, 4, 7, 11, 16, 15, 19),
         ),
     ),
     "hex27": (
-        "quad4",
+        "quad9",
         (
-            (0, 3, 2, 1),
-            (4, 5, 6, 7),
-            (0, 1, 5, 4),
-            (1, 2, 6, 5),
-            (2, 3, 7, 6),
-            (3, 0, 4, 7),
+            (0, 3, 2, 1, 11, 10, 9, 8, 24),
+            (4, 5, 6, 7, 12, 13, 14, 15, 25),
+            (0, 1, 5, 4, 8, 17, 12, 16, 22),
+            (1, 2, 6, 5, 9, 18, 13, 17, 21),
+            (2, 3, 7, 6, 10, 19, 14, 18, 23),
+            (3, 0, 4, 7, 11, 16, 15, 19, 20),
         ),
     ),
 }
@@ -186,14 +194,15 @@ def extract_interior_facets(
     facet_map: Dict[Tuple[int, ...], List[Tuple[int, int, int, int, Tuple[int, ...]]]] = {}
     for blk_idx, elem_ids in matches:
         blk = geometry.blocks[blk_idx]
-        _ftype, local_facets = get_cell_facets(blk.cell_type)
+        ftype, local_facets = get_cell_facets(blk.cell_type)
+        n_corners = _BOUNDARY_CORNER_COUNT[ftype]
         for e in elem_ids:
             e_int = int(e)
             tag_id = int(blk.physical_tags[e_int])
             conn_e = blk.connectivity[e_int]
             for lf_idx, lc in enumerate(local_facets):
                 cnodes = tuple(int(conn_e[c]) for c in lc)
-                key = tuple(sorted(cnodes))
+                key = tuple(sorted(cnodes[:n_corners]))
                 facet_map.setdefault(key, []).append((blk_idx, e_int, lf_idx, tag_id, cnodes))
 
     # Group interior pairs by (blk_L, tag_L, blk_R, tag_R)
@@ -297,14 +306,15 @@ def _build_volume_facet_lookup(
     lookup: _VolumeFacetLookup = {}
     for blk_idx, elem_ids in vol_matches:
         blk = geometry.blocks[blk_idx]
-        _ftype, local_facets = get_cell_facets(blk.cell_type)
+        ftype, local_facets = get_cell_facets(blk.cell_type)
+        n_corners = _BOUNDARY_CORNER_COUNT[ftype]
         for e in elem_ids:
             e_int = int(e)
             tag_id = int(blk.physical_tags[e_int])
             conn_e = blk.connectivity[e_int]
             for lf_idx, lc in enumerate(local_facets):
                 cnodes = tuple(int(conn_e[c]) for c in lc)
-                key = tuple(sorted(cnodes))
+                key = tuple(sorted(cnodes[:n_corners]))
                 lookup.setdefault(key, []).append((blk_idx, e_int, lf_idx, tag_id, cnodes))
     return lookup
 

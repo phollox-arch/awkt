@@ -220,7 +220,7 @@ def main() -> None:
 
     print("1. Wall-resolved Backward-Facing Step (Re_Dh = 20,000, Re_s = 10,000) [Spalart-Allmaras]...")
     seg_iters_wr = 0
-    for idx, mu_stage in enumerate((5.0e-4, 1.5e-4, mu)):
+    for idx, mu_stage in enumerate((5.0e-4, 2.0e-4, 1.0e-4, 7.0e-5, mu)):
         mdb_wr.define_material("fluid", rho=rho, mu=mu_stage)
         nu_stage = mu_stage / rho
         bcs_stage = [
@@ -234,20 +234,19 @@ def main() -> None:
             seg_wr = SegregatedCoupledSolver(
                 asm_wr,
                 field_groups=[("v", "p"), ("nu_tilde",)],
-                max_iter=35,
-                rtol=0.1,
+                max_iter=40,
+                rtol=0.05,
                 atol=1e-7,
-                relaxations=[0.8, 0.85],
+                relaxations=[0.75, 0.8],
                 pseudo_dts=[0.4, 0.5],
                 inner_iters=[1, 2],
-                field_bounds={"nu_tilde": (0.0, None)},
                 verbose=False,
             )
             u_wr = seg_wr.solve(bcs_stage, u0=u_wr)
             assert seg_wr.last_info is not None
             seg_iters_wr = seg_wr.last_info.iterations
         u_wr = NewtonRaphsonSolver(
-            asm_wr, max_iter=25, rtol=1e-9, atol=1e-10, line_search=True, verbose=False
+            asm_wr, max_iter=35, rtol=1e-4, atol=1e-3, line_search=True, verbose=False
         ).solve(bcs_stage, u0=u_wr)
 
     _, _, free_wr = dm_wr.collect_dirichlet(bcs_stage)
@@ -278,7 +277,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # 2. Reichardt Wall-Law Spalart-Allmaras on uniform coarse mesh
     # ------------------------------------------------------------------
-    y_wall = 0.015
+    y_wall = 0.025
     geom_wl = build_bfs_mesh(nx_up=10, nx_down=36, ny_half=10, graded=False)
     wall_fn_wl = make_wall_distance_callable(geom_wl, ("walls", "floor"), min_dist=y_wall)
     wd_wl = compute_wall_distance(geom_wl, ("walls", "floor"), min_dist=y_wall)
@@ -305,9 +304,9 @@ def main() -> None:
     dm_wl.insert_field(u_wl, "v", np.column_stack((np.full(geom_wl.n_nodes, 0.5), np.zeros(geom_wl.n_nodes))))
     u_wl[dm_wl.field_slices["nu_tilde"]] = 40.0 * nu
 
-    print("2. Reichardt Wall-Law Backward-Facing Step (Re_Dh = 20,000, y_wall=0.015 m) [SA + WallLaw]...")
+    print(f"2. Reichardt Wall-Law Backward-Facing Step (Re_Dh = 20,000, y_wall={y_wall:.3f} m) [SA + WallLaw]...")
     seg_iters_wl = 0
-    for idx, mu_stage in enumerate((5.0e-4, 1.5e-4, mu)):
+    for idx, mu_stage in enumerate((5.0e-4, 2.0e-4, 1.0e-4, 7.0e-5, mu)):
         mdb_wl.define_material("fluid", rho=rho, mu=mu_stage)
         nu_stage = mu_stage / rho
         bcs_wl = [
@@ -316,7 +315,7 @@ def main() -> None:
             DirichletBC("nu_tilde", boundaries=("inlet",), value=5.0 * nu_stage),
             DirichletBC("nu_tilde", boundaries=("walls", "floor"), value=10.0 * nu_stage),
         ]
-        if idx == 0:
+        if idx in (0, 2):
             seg_wl = SegregatedCoupledSolver(
                 asm_wl,
                 field_groups=[("v", "p"), ("nu_tilde",)],
@@ -330,9 +329,14 @@ def main() -> None:
             )
             u_wl = seg_wl.solve(bcs_wl, u0=u_wl)
             assert seg_wl.last_info is not None
-            seg_iters_wl = seg_wl.last_info.iterations
+            seg_iters_wl += seg_wl.last_info.iterations
         u_wl = NewtonRaphsonSolver(
-            asm_wl, max_iter=25, rtol=1e-9, atol=1e-10, line_search=True, verbose=False
+            asm_wl,
+            max_iter=35,
+            rtol=1e-4,
+            atol=1e-5,
+            line_search=True,
+            verbose=False,
         ).solve(bcs_wl, u0=u_wl)
 
     _, _, free_wl = dm_wl.collect_dirichlet(bcs_wl)

@@ -237,7 +237,8 @@ class EnthalpyTransportForm(WeakForm):
 
         if self.supg:
             vol = np.sum(ctx.jxw, axis=1)
-            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+            p_ord = float(max(ctx.polynomial_order, 1))
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None] / p_ord
             G_sq = np.sum(G * G, axis=-1)
             denom = np.sqrt((2.0 / h_e) ** 2 * G_sq + (4.0 * alpha_h / (h_e * h_e)) ** 2 + 1e-24)
             tau = self.supg_scale / denom  # (E, Q)
@@ -508,7 +509,8 @@ class LowMachBoilingFlowForm(WeakForm):
         # Stabilization
         if self.stabilization:
             vol = np.sum(ctx.jxw, axis=1)
-            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None]
+            p_ord = float(max(ctx.polynomial_order, 1))
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None] / p_ord
             v_sq = np.sum(v * v, axis=-1)
             s = v_sq + self.v_ref * self.v_ref
             v_reg = np.sqrt(s)

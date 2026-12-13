@@ -200,6 +200,14 @@ Belytschko, T., Liu, W. K., & Moran, B. (2000). *Nonlinear Finite Elements for C
 - **ISBN**: `978-0-471-98774-1`
 - **DOI (2nd ed.)**: [10.1002/9781118632702](https://doi.org/10.1002/9781118632702)
 
+### Garrido, Casanova, and Graciano (2013)
+Garrido, E., Casanova, E., & Graciano, C. (2013). *Stress and Strain Fields in the Hemispherical Head of an FCC Regenerator During the Lifting Maneuver in Cyclone Replacement*. ASME Pressure Vessels and Piping Conference, Paper PVP2013-97038.
+- **DOI**: [10.1115/PVP2013-97038](https://doi.org/10.1115/PVP2013-97038)
+
+### Graciano-Gallego and Casanova (2022)
+Graciano-Gallego, C. A., & Casanova, E. (2022). *Modelado numérico del proceso de izado de un cabezal hemisférico de un regenerador*. Revista UIS Ingenierías, 21(3), 101–110.
+- **DOI**: [10.18273/revuin.v21n3-2022009](https://doi.org/10.18273/revuin.v21n3-2022009)
+
 ---
 
 ## Electromagnetics & Microwave RF

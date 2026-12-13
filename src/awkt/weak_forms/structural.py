@@ -173,13 +173,21 @@ class TimoshenkoBeamForm(WeakForm):
         if d == 2:
             n_comp = 3
             B_ab = np.zeros((E, Q, 2, N * n_comp), dtype=np.float64)
-            B_s = np.zeros((E, 1, N * n_comp), dtype=np.float64)
             # Axial du_s/ds and bending d(theta_z)/ds
             B_ab[:, :, 0, 0::3] = t_vec[:, :, 0:1] * dN_ds
             B_ab[:, :, 0, 1::3] = t_vec[:, :, 1:2] * dN_ds
             B_ab[:, :, 1, 2::3] = dN_ds
 
-            # Midpoint reduced shear gamma = dw_n/ds - theta_z
+            if N >= 3:
+                # Quadratic line3+: evaluate shear at element Gauss points (2-pt reduced shear, no spurious mode)
+                B_s = np.zeros((E, Q, 1, N * n_comp), dtype=np.float64)
+                B_s[:, :, 0, 0::3] = n_vec[:, :, 0:1] * dN_ds
+                B_s[:, :, 0, 1::3] = n_vec[:, :, 1:2] * dN_ds
+                B_s[:, :, 0, 2::3] = -ctx.N[None, :, :]
+                return B_ab, B_s, n_comp
+
+            # Linear line2: midpoint 1-point reduced shear gamma = dw_n/ds - theta_z
+            B_s = np.zeros((E, 1, N * n_comp), dtype=np.float64)
             w_sum = np.sum(ctx.jxw, axis=1, keepdims=True)
             wt = ctx.jxw / np.maximum(w_sum, 1e-30)  # (E, Q)
             n_mid = np.einsum("eq,eqd->ed", wt, n_vec)
@@ -201,6 +209,15 @@ class TimoshenkoBeamForm(WeakForm):
                 B_ab[:, :, 1, (3 + c) :: 6] = e1[:, :, c : c + 1] * dN_ds
                 B_ab[:, :, 2, (3 + c) :: 6] = e2[:, :, c : c + 1] * dN_ds
                 B_ab[:, :, 3, (3 + c) :: 6] = e3[:, :, c : c + 1] * dN_ds
+
+            if N >= 3:
+                B_s = np.zeros((E, Q, 2, N * n_comp), dtype=np.float64)
+                for c in range(3):
+                    B_s[:, :, 0, c::6] = e2[:, :, c : c + 1] * dN_ds
+                    B_s[:, :, 0, (3 + c) :: 6] = -e3[:, :, c : c + 1] * ctx.N[None, :, :]
+                    B_s[:, :, 1, c::6] = e3[:, :, c : c + 1] * dN_ds
+                    B_s[:, :, 1, (3 + c) :: 6] = +e2[:, :, c : c + 1] * ctx.N[None, :, :]
+                return B_ab, B_s, n_comp
 
             w_sum = np.sum(ctx.jxw, axis=1, keepdims=True)
             wt = ctx.jxw / np.maximum(w_sum, 1e-30)
@@ -242,9 +259,12 @@ class TimoshenkoBeamForm(WeakForm):
             D_ab[:, :, 3] = EI_z
             Ke = np.einsum("eqia,eqi,eqib,eq->eab", B_ab, D_ab, B_ab, ctx.jxw)
 
-        L_e = np.sum(ctx.jxw, axis=1)
-        GAs_e = np.mean(GAs, axis=1)
-        Ke += np.einsum("e,eia,eib->eab", GAs_e * L_e, B_s, B_s)
+        if B_s.ndim == 4:
+            Ke += np.einsum("eq,eqia,eqib,eq->eab", GAs, B_s, B_s, ctx.jxw)
+        else:
+            L_e = np.sum(ctx.jxw, axis=1)
+            GAs_e = np.mean(GAs, axis=1)
+            Ke += np.einsum("e,eia,eib->eab", GAs_e * L_e, B_s, B_s)
         return Ke
 
     def _eval_thermal_strain(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
@@ -303,14 +323,18 @@ class TimoshenkoBeamForm(WeakForm):
             stress_ab = np.stack((EA * eps_a, EI_z * kap_z), axis=-1)
             r_int = np.einsum("eqia,eqi,eq->ea", B_ab, stress_ab, ctx.jxw)
 
-            n_mid = np.einsum("eq,eqd->ed", wt, n_vec)
-            n_mid /= np.maximum(np.linalg.norm(n_mid, axis=-1, keepdims=True), 1e-30)
-            g_mid = np.einsum("eq,eqd->ed", wt, grads[:, :, :2])
-            th_mid = np.einsum("eq,eq->e", wt, vals[:, :, 2])
-            gamma = np.sum(n_mid * g_mid, axis=-1) - th_mid  # (E,)
-            GAs_e = np.mean(GAs, axis=1)
-            L_e = w_sum[:, 0]
-            r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma, B_s[:, 0, :])
+            if B_s.ndim == 4:
+                gamma_q = np.einsum("eqi,eqi->eq", n_vec, grads[:, :, :2]) - vals[:, :, 2]
+                r_int += np.einsum("eq,eqa,eq->ea", GAs * gamma_q, B_s[:, :, 0, :], ctx.jxw)
+            else:
+                n_mid = np.einsum("eq,eqd->ed", wt, n_vec)
+                n_mid /= np.maximum(np.linalg.norm(n_mid, axis=-1, keepdims=True), 1e-30)
+                g_mid = np.einsum("eq,eqd->ed", wt, grads[:, :, :2])
+                th_mid = np.einsum("eq,eq->e", wt, vals[:, :, 2])
+                gamma = np.sum(n_mid * g_mid, axis=-1) - th_mid  # (E,)
+                GAs_e = np.mean(GAs, axis=1)
+                L_e = w_sum[:, 0]
+                r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma, B_s[:, 0, :])
         else:
             e1, e2, e3 = self._resolve_3d_frame(t_vec, n_vec)
             eps_a = np.einsum("eqi,eqi->eq", e1, grads[:, :, :3]) - eps_th
@@ -320,18 +344,24 @@ class TimoshenkoBeamForm(WeakForm):
             stress_ab = np.stack((EA * eps_a, GJ * phi_p, EI_y * kap_2, EI_z * kap_3), axis=-1)
             r_int = np.einsum("eqia,eqi,eq->ea", B_ab, stress_ab, ctx.jxw)
 
-            e2_m = np.einsum("eq,eqd->ed", wt, e2)
-            e2_m /= np.maximum(np.linalg.norm(e2_m, axis=-1, keepdims=True), 1e-30)
-            e3_m = np.einsum("eq,eqd->ed", wt, e3)
-            e3_m /= np.maximum(np.linalg.norm(e3_m, axis=-1, keepdims=True), 1e-30)
-            du_m = np.einsum("eq,eqd->ed", wt, grads[:, :, :3])
-            th_m = np.einsum("eq,eqd->ed", wt, vals[:, :, 3:6])
-            gamma_2 = np.sum(e2_m * du_m, axis=-1) - np.sum(e3_m * th_m, axis=-1)
-            gamma_3 = np.sum(e3_m * du_m, axis=-1) + np.sum(e2_m * th_m, axis=-1)
-            GAs_e = np.mean(GAs, axis=1)
-            L_e = w_sum[:, 0]
-            r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma_2, B_s[:, 0, :])
-            r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma_3, B_s[:, 1, :])
+            if B_s.ndim == 4:
+                gamma_2q = np.einsum("eqi,eqi->eq", e2, grads[:, :, :3]) - np.einsum("eqi,eqi->eq", e3, vals[:, :, 3:6])
+                gamma_3q = np.einsum("eqi,eqi->eq", e3, grads[:, :, :3]) + np.einsum("eqi,eqi->eq", e2, vals[:, :, 3:6])
+                r_int += np.einsum("eq,eqa,eq->ea", GAs * gamma_2q, B_s[:, :, 0, :], ctx.jxw)
+                r_int += np.einsum("eq,eqa,eq->ea", GAs * gamma_3q, B_s[:, :, 1, :], ctx.jxw)
+            else:
+                e2_m = np.einsum("eq,eqd->ed", wt, e2)
+                e2_m /= np.maximum(np.linalg.norm(e2_m, axis=-1, keepdims=True), 1e-30)
+                e3_m = np.einsum("eq,eqd->ed", wt, e3)
+                e3_m /= np.maximum(np.linalg.norm(e3_m, axis=-1, keepdims=True), 1e-30)
+                du_m = np.einsum("eq,eqd->ed", wt, grads[:, :, :3])
+                th_m = np.einsum("eq,eqd->ed", wt, vals[:, :, 3:6])
+                gamma_2 = np.sum(e2_m * du_m, axis=-1) - np.sum(e3_m * th_m, axis=-1)
+                gamma_3 = np.sum(e3_m * du_m, axis=-1) + np.sum(e2_m * th_m, axis=-1)
+                GAs_e = np.mean(GAs, axis=1)
+                L_e = w_sum[:, 0]
+                r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma_2, B_s[:, 0, :])
+                r_int += np.einsum("e,ea->ea", GAs_e * L_e * gamma_3, B_s[:, 1, :])
 
         f_ext_nodal = np.zeros((ctx.n_elem, ctx.n_nodes, n_comp), dtype=np.float64)
         f_ext_nodal[:, :, :d] = np.einsum("qa,eqd,eq->ead", ctx.N, q_load, ctx.jxw)
@@ -577,7 +607,74 @@ class MindlinShellForm(WeakForm):
             B_bend[:, :, 2, (3 + c) :: 6] = -e1[:, :, c : c + 1] * dN1 + e2[:, :, c : c + 1] * dN2
             B_drill[:, :, (3 + c) :: 6] = n3[:, :, c : c + 1] * ctx.N[None, :, :]
 
-        # Reduced 1-point integration for transverse shear (prevents Mindlin shear locking)
+        if N == 4 and Q == 4:
+            # Bathe-Dvorkin MITC4 assumed transverse shear strain (eliminates quad4 w-hourglass mode)
+            # Recover reference coordinates (xi_q, eta_q) at the 4 Gauss points from quad4 N
+            xi_nodes = np.array([-1.0, 1.0, 1.0, -1.0], dtype=np.float64)
+            eta_nodes = np.array([-1.0, -1.0, 1.0, 1.0], dtype=np.float64)
+            xi_q = ctx.N @ xi_nodes  # (Q,)
+            eta_q = ctx.N @ eta_nodes  # (Q,)
+
+            # Local inverse Jacobian J_inv[e, q] = [[dxi/ds1, dxi/ds2], [deta/ds1, deta/ds2]]
+            J_inv = np.empty((E, Q, 2, 2), dtype=np.float64)
+            J_inv[:, :, 0, 0] = np.einsum("a,eqa->eq", xi_nodes, dN1)
+            J_inv[:, :, 0, 1] = np.einsum("a,eqa->eq", xi_nodes, dN2)
+            J_inv[:, :, 1, 0] = np.einsum("a,eqa->eq", eta_nodes, dN1)
+            J_inv[:, :, 1, 1] = np.einsum("a,eqa->eq", eta_nodes, dN2)
+            J_fwd = np.linalg.inv(J_inv)  # [[ds1/dxi, ds1/deta], [ds2/dxi, ds2/deta]]
+
+            # Extrapolate covariant tangent vectors to the 4 edge-midpoint tying points
+            # Edge A (0-1, eta=-1), C (3-2, eta=+1), D (0-3, xi=-1), B (1-2, xi=+1)
+            g_xi = J_fwd[:, :, 0:1, 0] * e1 + J_fwd[:, :, 1:2, 0] * e2  # (E, Q, 3)
+            g_eta = J_fwd[:, :, 0:1, 1] * e1 + J_fwd[:, :, 1:2, 1] * e2  # (E, Q, 3)
+
+            # Linear least-squares extrapolation from (xi_q, eta_q) to tying points:
+            # For bilinear quad4, g_xi(eta) = g_xi_0 + eta * g_xi_1 and g_eta(xi) = g_eta_0 + xi * g_eta_1
+            w_eta_m = 0.25 * (1.0 - 3.0 * eta_q)  # exact at eta=-1 for 2x2 Gauss (eta_q = +/- 1/sqrt(3))
+            w_eta_p = 0.25 * (1.0 + 3.0 * eta_q)  # exact at eta=+1
+            w_xi_m = 0.25 * (1.0 - 3.0 * xi_q)    # exact at xi=-1
+            w_xi_p = 0.25 * (1.0 + 3.0 * xi_q)    # exact at xi=+1
+
+            g_xi_A = np.einsum("q,eqd->ed", w_eta_m, g_xi)
+            g_xi_C = np.einsum("q,eqd->ed", w_eta_p, g_xi)
+            g_eta_D = np.einsum("q,eqd->ed", w_xi_m, g_eta)
+            g_eta_B = np.einsum("q,eqd->ed", w_xi_p, g_eta)
+
+            # Unit normals at tying points (extrapolated & renormalized)
+            n_A = np.einsum("q,eqd->ed", w_eta_m, n3)
+            n_A /= np.maximum(np.linalg.norm(n_A, axis=-1, keepdims=True), 1e-30)
+            n_C = np.einsum("q,eqd->ed", w_eta_p, n3)
+            n_C /= np.maximum(np.linalg.norm(n_C, axis=-1, keepdims=True), 1e-30)
+            n_D = np.einsum("q,eqd->ed", w_xi_m, n3)
+            n_D /= np.maximum(np.linalg.norm(n_D, axis=-1, keepdims=True), 1e-30)
+            n_B = np.einsum("q,eqd->ed", w_xi_p, n3)
+            n_B /= np.maximum(np.linalg.norm(n_B, axis=-1, keepdims=True), 1e-30)
+
+            # Covariant shear operator B_cov at tying points: gamma_g = 0.5*n.(u_b - u_a) + 0.5*(n x g).(theta_a + theta_b)
+            B_cov = np.zeros((E, 4, 24), dtype=np.float64)  # [A, C, D, B]
+            tying_defs = (
+                (0, 0, 1, n_A, np.cross(n_A, g_xi_A)),
+                (1, 3, 2, n_C, np.cross(n_C, g_xi_C)),
+                (2, 0, 3, n_D, np.cross(n_D, g_eta_D)),
+                (3, 1, 2, n_B, np.cross(n_B, g_eta_B)),
+            )
+            for row_t, na_i, nb_i, nt, rvec in tying_defs:
+                for c in range(3):
+                    B_cov[:, row_t, na_i * 6 + c] = -0.5 * nt[:, c]
+                    B_cov[:, row_t, nb_i * 6 + c] = +0.5 * nt[:, c]
+                    B_cov[:, row_t, na_i * 6 + 3 + c] = +0.5 * rvec[:, c]
+                    B_cov[:, row_t, nb_i * 6 + 3 + c] = +0.5 * rvec[:, c]
+
+            # Interpolate covariant shears to each Gauss point and push forward by J_inv^T
+            B_shear_mitc = np.zeros((E, Q, 2, 24), dtype=np.float64)
+            for q in range(Q):
+                b_xi = 0.5 * (1.0 - eta_q[q]) * B_cov[:, 0, :] + 0.5 * (1.0 + eta_q[q]) * B_cov[:, 1, :]
+                b_eta = 0.5 * (1.0 - xi_q[q]) * B_cov[:, 2, :] + 0.5 * (1.0 + xi_q[q]) * B_cov[:, 3, :]
+                B_shear_mitc[:, q, 0, :] = J_inv[:, q, 0:1, 0] * b_xi + J_inv[:, q, 1:2, 0] * b_eta
+                B_shear_mitc[:, q, 1, :] = J_inv[:, q, 0:1, 1] * b_xi + J_inv[:, q, 1:2, 1] * b_eta
+            return B_mem, B_bend, B_shear_mitc, B_drill
+
+        # Reduced 1-point integration for transverse shear on triangles / other topologies
         w_sum = np.sum(ctx.jxw, axis=1, keepdims=True)
         wt = ctx.jxw / np.maximum(w_sum, 1e-30)
         e1_m = np.einsum("eq,eqd->ed", wt, e1)
@@ -618,9 +715,13 @@ class MindlinShellForm(WeakForm):
         Ke += np.einsum("eqia,eqij,eqjb,eq->eab", B_bend, D_bend, B_bend, ctx.jxw)
 
         G_mod = E_mod / (2.0 * (1.0 + nu))
-        A_e = np.sum(ctx.jxw, axis=1)
-        Gs_e = self.kappa_s * np.mean(G_mod * t_h, axis=1) * A_e
-        Ke += np.einsum("e,eia,eib->eab", Gs_e, B_shear, B_shear)
+        if B_shear.ndim == 4:
+            Gs_qp = self.kappa_s * G_mod * t_h
+            Ke += np.einsum("eq,eqia,eqib,eq->eab", Gs_qp, B_shear, B_shear, ctx.jxw)
+        else:
+            A_e = np.sum(ctx.jxw, axis=1)
+            Gs_e = self.kappa_s * np.mean(G_mod * t_h, axis=1) * A_e
+            Ke += np.einsum("e,eia,eib->eab", Gs_e, B_shear, B_shear)
 
         if self.drilling_scale > 0.0:
             k_drill = self.drilling_scale * G_mod * t_h
@@ -672,24 +773,31 @@ class MindlinShellForm(WeakForm):
         r_int = np.einsum("eqia,eqi,eq->ea", B_mem, n_mem, ctx.jxw)
         r_int += np.einsum("eqia,eqi,eq->ea", B_bend, m_bend, ctx.jxw)
 
-        w_sum = np.sum(ctx.jxw, axis=1, keepdims=True)
-        wt = ctx.jxw / np.maximum(w_sum, 1e-30)
-        e1_m = np.einsum("eq,eqd->ed", wt, e1)
-        e1_m /= np.maximum(np.linalg.norm(e1_m, axis=-1, keepdims=True), 1e-30)
-        e2_m = np.einsum("eq,eqd->ed", wt, e2)
-        e2_m /= np.maximum(np.linalg.norm(e2_m, axis=-1, keepdims=True), 1e-30)
-        n3_m = np.einsum("eq,eqd->ed", wt, n3)
-        n3_m /= np.maximum(np.linalg.norm(n3_m, axis=-1, keepdims=True), 1e-30)
-        du1_m = np.einsum("eq,eqd->ed", wt, du1)
-        du2_m = np.einsum("eq,eqd->ed", wt, du2)
-        th_m = np.einsum("eq,eqd->ed", wt, vals[:, :, 3:6])
-
-        gam1 = np.sum(n3_m * du1_m, axis=-1) + np.sum(e2_m * th_m, axis=-1)
-        gam2 = np.sum(n3_m * du2_m, axis=-1) - np.sum(e1_m * th_m, axis=-1)
         G_mod = E_mod / (2.0 * (1.0 + nu))
-        Gs_e = self.kappa_s * np.mean(G_mod * t_h, axis=1) * w_sum[:, 0]
-        r_int += np.einsum("e,ea->ea", Gs_e * gam1, B_shear[:, 0, :])
-        r_int += np.einsum("e,ea->ea", Gs_e * gam2, B_shear[:, 1, :])
+        if B_shear.ndim == 4:
+            N_inv = np.linalg.inv(ctx.N)  # exact 4x4 inversion for quad4 2x2 Gauss
+            u_e = np.einsum("aq,eqc->eac", N_inv, vals).reshape(ctx.n_elem, ctx.n_nodes * 6)
+            gam_mitc = np.einsum("eqia,ea->eqi", B_shear, u_e)
+            Gs_qp = self.kappa_s * G_mod * t_h
+            r_int += np.einsum("eq,eqi,eqia,eq->ea", Gs_qp, gam_mitc, B_shear, ctx.jxw)
+        else:
+            w_sum = np.sum(ctx.jxw, axis=1, keepdims=True)
+            wt = ctx.jxw / np.maximum(w_sum, 1e-30)
+            e1_m = np.einsum("eq,eqd->ed", wt, e1)
+            e1_m /= np.maximum(np.linalg.norm(e1_m, axis=-1, keepdims=True), 1e-30)
+            e2_m = np.einsum("eq,eqd->ed", wt, e2)
+            e2_m /= np.maximum(np.linalg.norm(e2_m, axis=-1, keepdims=True), 1e-30)
+            n3_m = np.einsum("eq,eqd->ed", wt, n3)
+            n3_m /= np.maximum(np.linalg.norm(n3_m, axis=-1, keepdims=True), 1e-30)
+            du1_m = np.einsum("eq,eqd->ed", wt, du1)
+            du2_m = np.einsum("eq,eqd->ed", wt, du2)
+            th_m = np.einsum("eq,eqd->ed", wt, vals[:, :, 3:6])
+
+            gam1 = np.sum(n3_m * du1_m, axis=-1) + np.sum(e2_m * th_m, axis=-1)
+            gam2 = np.sum(n3_m * du2_m, axis=-1) - np.sum(e1_m * th_m, axis=-1)
+            Gs_e = self.kappa_s * np.mean(G_mod * t_h, axis=1) * w_sum[:, 0]
+            r_int += np.einsum("e,ea->ea", Gs_e * gam1, B_shear[:, 0, :])
+            r_int += np.einsum("e,ea->ea", Gs_e * gam2, B_shear[:, 1, :])
 
         if self.drilling_scale > 0.0:
             th_n = np.einsum("eqc,eqc->eq", n3, vals[:, :, 3:6])

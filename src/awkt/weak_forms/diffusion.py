@@ -239,7 +239,8 @@ class ConvectionDiffusionForm(WeakForm):
     ) -> NDArray[np.float64]:
         """Compute SUPG intrinsic time scale ``tau`` (in seconds) consistent with ``rho * cp``."""
         vol = np.sum(ctx.jxw, axis=1)
-        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None]
+        p_ord = float(max(ctx.polynomial_order, 1))
+        h_e = np.power(np.maximum(vol, 1e-30), 1.0 / ctx.spatial_dim)[:, None] / p_ord
         k_iso = k if k.ndim == 2 else np.trace(k, axis1=-2, axis2=-1) / ctx.spatial_dim
         alpha_diff = k_iso / np.maximum(np.abs(rho_cp), 1e-30)
         v_sq = np.sum(vel * vel, axis=-1)

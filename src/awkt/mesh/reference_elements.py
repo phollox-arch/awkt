@@ -56,6 +56,27 @@ class ReferenceElement(ABC):
     def reference_nodes(self) -> NDArray[np.float64]:
         """Return reference node coordinates of shape ``(n_nodes, ref_dim)``."""
 
+    def shape_hessians(self, xi: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Evaluate reference second derivatives ``d^2 N_a / (d xi_m d xi_n)`` of shape ``(n_qp, n_nodes, ref_dim, ref_dim)``.
+
+        Uses central differences on ``shape_gradients`` (exact to machine precision
+        for all linear and quadratic polynomial bases).
+        """
+        xi_arr = np.atleast_2d(np.asarray(xi, dtype=np.float64))
+        n_qp = xi_arr.shape[0]
+        r = self.ref_dim
+        hess = np.zeros((n_qp, self.n_nodes, r, r), dtype=np.float64)
+        if r == 0:
+            return hess
+        eps = 1e-5
+        for n in range(r):
+            xi_p = xi_arr.copy()
+            xi_m = xi_arr.copy()
+            xi_p[:, n] += eps
+            xi_m[:, n] -= eps
+            hess[:, :, :, n] = (self.shape_gradients(xi_p) - self.shape_gradients(xi_m)) / (2.0 * eps)
+        return hess
+
 
 def _lagrange_1d_linear(r: NDArray[np.float64]) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
     """1D linear Lagrange basis on [-1, 1] ordered [-1, +1]."""
