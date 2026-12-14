@@ -179,6 +179,7 @@ class MRFNavierStokesForm(IncompressibleNavierStokesForm):
         v_ref: float = 1e-12,
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
+        variable_viscosity_stabilization: bool = False,
     ) -> None:
         """Initialize steady MRF Navier-Stokes weak form on rotating ``domains``."""
         super().__init__(
@@ -194,6 +195,7 @@ class MRFNavierStokesForm(IncompressibleNavierStokesForm):
             v_ref=v_ref,
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
+            variable_viscosity_stabilization=variable_viscosity_stabilization,
         )
         self.supports_transient = False
         self.angular_velocity = angular_velocity

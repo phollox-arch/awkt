@@ -57,6 +57,7 @@ class IncompressibleNavierStokesForm(IncompressibleEulerForm):
         v_ref: float = 1e-12,
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
+        variable_viscosity_stabilization: bool = False,
     ) -> None:
         """Initialize steady incompressible Navier-Stokes weak form."""
         super().__init__(
@@ -71,6 +72,7 @@ class IncompressibleNavierStokesForm(IncompressibleEulerForm):
             v_ref=v_ref,
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
+            variable_viscosity_stabilization=variable_viscosity_stabilization,
         )
         self.mu = float(mu) if mu is not None else None
         self.requires_material = self.mu is None

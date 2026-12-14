@@ -69,6 +69,7 @@ class NonNewtonianNavierStokesForm(IncompressibleNavierStokesForm):
         v_ref: float = 1e-12,
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
+        variable_viscosity_stabilization: bool = True,
     ) -> None:
         """Initialize generalized-Newtonian Navier-Stokes weak form."""
         model_norm = model.lower()
@@ -89,6 +90,7 @@ class NonNewtonianNavierStokesForm(IncompressibleNavierStokesForm):
             v_ref=v_ref,
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
+            variable_viscosity_stabilization=variable_viscosity_stabilization,
         )
         self.requires_material = False
         self.model = model_norm

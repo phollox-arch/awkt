@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 
 from awkt.mesh.geometry import TagIdentifier
 from awkt.weak_forms.base import ElementEvalContext, WeakForm
-from awkt.weak_forms.euler import IncompressibleEulerForm
+from awkt.weak_forms.euler import IncompressibleEulerForm, _project_element_scalar_gradient
 
 ThermalEvalMode = Literal["verbose", "optimized"]
 
@@ -300,6 +300,7 @@ class LowMachBoilingFlowForm(WeakForm):
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
         mode: ThermalEvalMode = "optimized",
+        variable_viscosity_stabilization: bool = True,
     ) -> None:
         """Initialize coupled low-Mach variable-density Navier-Stokes + enthalpy weak form."""
         super().__init__(
@@ -322,6 +323,7 @@ class LowMachBoilingFlowForm(WeakForm):
         self.v_ref = float(v_ref)
         self.pressure_penalty = float(pressure_penalty)
         self.mode: ThermalEvalMode = _validate_eval_mode(mode)
+        self.variable_viscosity_stabilization = bool(variable_viscosity_stabilization)
         self.supports_transient = False
         self._flow_helper = IncompressibleEulerForm(
             vel_field=vel_field,
@@ -439,14 +441,28 @@ class LowMachBoilingFlowForm(WeakForm):
         div_v = np.einsum("eqii->eq", grad_v)
         v_dot_gh = np.einsum("eqk,eqk->eq", v, grad_h)
         div_rho_v = rho * div_v + drho_dh * v_dot_gh  # div(rho * v)
+        two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
         r_m = rho[..., None] * conv + grad_p - bf
+        lap_N: Optional[NDArray[np.float64]] = None
+        lap_plus_gdv: Optional[NDArray[np.float64]] = None
+        if ctx.hess_N is not None and self.vel_field in ctx.field_hessians:
+            H_v = ctx.field_hessians[self.vel_field]
+            lap_v = np.einsum("eqikk->eqi", H_v)
+            grad_div_v = np.einsum("eqkik->eqi", H_v)
+            lap_plus_gdv = lap_v + grad_div_v
+            r_m = r_m - mu[..., None] * lap_plus_gdv
+            lap_N = np.einsum("eqakk->eqa", ctx.hess_N)
+        grad_mu: Optional[NDArray[np.float64]] = None
+        mu_proj_op: Optional[NDArray[np.float64]] = None
+        if self.variable_viscosity_stabilization and self.stabilization:
+            grad_mu, mu_proj_op = _project_element_scalar_gradient(ctx, mu)
+            r_m = r_m - np.einsum("eqij,eqj->eqi", two_eps, grad_mu)
         r_e = rho * v_dot_gh - Q_src
 
         # Residuals
         Re_v = np.einsum("qa,eq,eqi,eq->eai", ctx.N, rho, conv, ctx.jxw)
         Re_v -= np.einsum("qa,eqi,eq->eai", ctx.N, bf, ctx.jxw)
         Re_v -= np.einsum("eqai,eq,eq->eai", ctx.grad_N, p, ctx.jxw)
-        two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
         Re_v += np.einsum("eq,eqij,eqaj,eq->eai", mu, two_eps, ctx.grad_N, ctx.jxw)
 
         Re_p = np.einsum("qa,eq,eq->ea", ctx.N, div_rho_v, ctx.jxw)
@@ -541,9 +557,33 @@ class LowMachBoilingFlowForm(WeakForm):
                     for i in range(d):
                         K_vv[:, :, i, :, i] += k_sd
                     K_vv += np.einsum("eq,eq,eqa,eqij,qb,eq->eaibj", tau_supg, rho, v_dot_gN, grad_v, ctx.N, ctx.jxw)
+                    if lap_N is not None and ctx.hess_N is not None:
+                        k_sv_diag = np.einsum("eq,eq,eqa,eqb,eq->eab", tau_supg, mu, v_dot_gN, lap_N, ctx.jxw)
+                        for i in range(d):
+                            K_vv[:, :, i, :, i] -= k_sv_diag
+                        K_vv -= np.einsum(
+                            "eq,eq,eqa,eqbij,eq->eaibj", tau_supg, mu, v_dot_gN, ctx.hess_N, ctx.jxw
+                        )
+                    if grad_mu is not None:
+                        gN_dot_gmu = np.einsum("eqbj,eqj->eqb", ctx.grad_N, grad_mu)
+                        k_sg_diag = np.einsum("eq,eqa,eqb,eq->eab", tau_supg, v_dot_gN, gN_dot_gmu, ctx.jxw)
+                        for i in range(d):
+                            K_vv[:, :, i, :, i] -= k_sg_diag
+                        K_vv -= np.einsum(
+                            "eq,eqa,eqbi,eqk,eq->eaibk", tau_supg, v_dot_gN, ctx.grad_N, grad_mu, ctx.jxw
+                        )
                     K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, ctx.grad_N, ctx.jxw)
                     K_vh += np.einsum("eq,eq,eqa,eqi,qb,eq->eaib", tau_supg, drho_dh, v_dot_gN, conv, ctx.N, ctx.jxw)
                     K_vh += np.einsum("eq,eqa,eqi,qb,eq->eaib", dtau_supg_dh, v_dot_gN, r_m, ctx.N, ctx.jxw)
+                    if lap_plus_gdv is not None:
+                        K_vh -= np.einsum(
+                            "eq,eq,eqa,eqi,qb,eq->eaib", tau_supg, dmu_dh, v_dot_gN, lap_plus_gdv, ctx.N, ctx.jxw
+                        )
+                    if mu_proj_op is not None:
+                        two_eps_gN = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
+                        W_supg = np.einsum("eq,eqa,eqic,eq->eaic", tau_supg, v_dot_gN, two_eps_gN, ctx.jxw)
+                        U_supg = np.einsum("eaic,ecr->eair", W_supg, mu_proj_op)
+                        K_vh -= np.einsum("eair,er,rb->eaib", U_supg, dmu_dh, ctx.N)
 
             if self.pspg_scale != 0.0:
                 inv_rho = 1.0 / np.maximum(rho, 1e-12)
@@ -554,19 +594,57 @@ class LowMachBoilingFlowForm(WeakForm):
                     K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, ctx.grad_N, v_dot_gN, ctx.jxw)
                     gN_gv = np.einsum("eqai,eqij->eqaj", ctx.grad_N, grad_v)
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gv, ctx.N, ctx.jxw)
+                    if lap_N is not None and ctx.hess_N is not None:
+                        K_pv -= np.einsum(
+                            "eq,eq,eq,eqaj,eqb,eq->eabj", tau_pspg, inv_rho, mu, ctx.grad_N, lap_N, ctx.jxw
+                        )
+                        K_pv -= np.einsum(
+                            "eq,eq,eq,eqai,eqbij,eq->eabj", tau_pspg, inv_rho, mu, ctx.grad_N, ctx.hess_N, ctx.jxw
+                        )
+                    if grad_mu is not None:
+                        gN_dot_gmu_p = np.einsum("eqbj,eqj->eqb", ctx.grad_N, grad_mu)
+                        K_pv -= np.einsum(
+                            "eq,eq,eqak,eqb,eq->eabk", tau_pspg, inv_rho, ctx.grad_N, gN_dot_gmu_p, ctx.jxw
+                        )
+                        K_pv -= np.einsum(
+                            "eq,eq,eqai,eqbi,eqk,eq->eabk",
+                            tau_pspg,
+                            inv_rho,
+                            ctx.grad_N,
+                            ctx.grad_N,
+                            grad_mu,
+                            ctx.jxw,
+                        )
                     K_pp += np.einsum("eq,eq,eqai,eqbi,eq->eab", tau_pspg, inv_rho, ctx.grad_N, ctx.grad_N, ctx.jxw)
-                    gN_dot_gp_bf = np.einsum("eqai,eqi->eqa", ctx.grad_N, grad_p - bf)
+                    gN_dot_nonconv = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m - rho[..., None] * conv)
                     K_ph -= np.einsum(
                         "eq,eq,eqa,qb,eq->eab",
                         tau_pspg,
                         drho_dh * (inv_rho * inv_rho),
-                        gN_dot_gp_bf,
+                        gN_dot_nonconv,
                         ctx.N,
                         ctx.jxw,
                     )
                     K_ph += np.einsum(
                         "eq,eq,eqa,qb,eq->eab", dtau_pspg_dh, inv_rho, gN_dot_rm, ctx.N, ctx.jxw
                     )
+                    if lap_plus_gdv is not None:
+                        gN_dot_lpg = np.einsum("eqai,eqi->eqa", ctx.grad_N, lap_plus_gdv)
+                        K_ph -= np.einsum(
+                            "eq,eq,eq,eqa,qb,eq->eab",
+                            tau_pspg,
+                            inv_rho,
+                            dmu_dh,
+                            gN_dot_lpg,
+                            ctx.N,
+                            ctx.jxw,
+                        )
+                    if mu_proj_op is not None:
+                        two_eps_gN_p = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
+                        gN_two_eps_gN = np.einsum("eqai,eqic->eqac", ctx.grad_N, two_eps_gN_p)
+                        W_pspg = np.einsum("eq,eq,eqac,eq->eac", tau_pspg, inv_rho, gN_two_eps_gN, ctx.jxw)
+                        U_pspg = np.einsum("eac,ecr->ear", W_pspg, mu_proj_op)
+                        K_ph -= np.einsum("ear,er,rb->eab", U_pspg, dmu_dh, ctx.N)
 
             if self.lsic_scale != 0.0:
                 inv_rho = 1.0 / np.maximum(rho, 1e-12)

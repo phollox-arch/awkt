@@ -26,9 +26,13 @@ from awkt import (
     Field,
     Geometry,
     IncompressibleNavierStokesForm,
+    LESNavierStokesForm,
+    LowMachBoilingFlowForm,
     MaterialDB,
     MindlinShellForm,
     NewtonRaphsonSolver,
+    NonNewtonianNavierStokesForm,
+    RANSNavierStokesForm,
     TimoshenkoBeamForm,
 )
 from awkt.mesh.facets import extract_boundary_facets
@@ -156,3 +160,129 @@ def test_stabilized_q2q2_navier_stokes_reproduces_poiseuille_and_exact_fd_jacobi
         du[j] = eps
         J_fd[:, j] = (asm_fd.assemble_residual(u=u + du) - asm_fd.assemble_residual(u=u - du)) / (2.0 * eps)
     np.testing.assert_allclose(J, J_fd, rtol=1e-5, atol=1e-6)
+
+
+def _central_fd_jacobian(asm: Assembler, u: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Compute central finite-difference Jacobian for verification."""
+    n = u.size
+    J_fd = np.zeros((n, n), dtype=np.float64)
+    for j in range(n):
+        du = np.zeros(n, dtype=np.float64)
+        du[j] = eps
+        J_fd[:, j] = (asm.assemble_residual(u=u + du) - asm.assemble_residual(u=u - du)) / (2.0 * eps)
+    return J_fd
+
+
+def test_q2_variable_viscosity_les_and_bingham_exact_fd_jacobian() -> None:
+    """Q2 Smagorinsky LES and Bingham have exact analytic FD Jacobians in both Option A and Option B2."""
+    geom = make_unit_square_mesh(1, 1, cell_type="quad9")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    rng = np.random.default_rng(7)
+    u = 0.5 + 0.3 * rng.standard_normal(dm.n_dofs)
+
+    # Defaults: Option B2 (True) for LES and NonNewtonian, Option A (False) for constant-mu NS
+    assert LESNavierStokesForm("v", "p", domains=("domain",), mu=0.01).variable_viscosity_stabilization is True
+    assert NonNewtonianNavierStokesForm("v", "p", domains=("domain",)).variable_viscosity_stabilization is True
+    assert IncompressibleNavierStokesForm("v", "p", domains=("domain",), mu=0.01).variable_viscosity_stabilization is False
+
+    for var_visc in (False, True):
+        # Smagorinsky LES on Q2
+        mdb_les = MaterialDB()
+        mdb_les.define_material("air", rho=1.0, mu=0.01)
+        wf_les = LESNavierStokesForm(
+            "v", "p", domains=("domain",), model="smagorinsky", cs=0.2, mu=0.01,
+            stabilization=True, variable_viscosity_stabilization=var_visc,
+        )
+        mdb_les.assign("domain", wf_les, "air")
+        asm_les = Assembler(geom, dm, mdb_les, [wf_les])
+        J_les = asm_les.assemble_jacobian(u=u).toarray()
+        J_les_fd = _central_fd_jacobian(asm_les, u)
+        rel_les = float(np.linalg.norm(J_les - J_les_fd) / np.linalg.norm(J_les_fd))
+        assert rel_les < 1e-7, f"Smagorinsky Q2 (var_visc={var_visc}) rel_err={rel_les:.3e}"
+
+        # Bingham non-Newtonian on Q2
+        mdb_b = MaterialDB()
+        mdb_b.define_material("mud", rho=1.0)
+        wf_b = NonNewtonianNavierStokesForm(
+            "v", "p", domains=("domain",), model="bingham",
+            yield_stress=0.5, plastic_viscosity=0.1, papanastasiou_m=10.0,
+            stabilization=True, variable_viscosity_stabilization=var_visc,
+        )
+        mdb_b.assign("domain", wf_b, "mud")
+        asm_b = Assembler(geom, dm, mdb_b, [wf_b])
+        J_b = asm_b.assemble_jacobian(u=u).toarray()
+        J_b_fd = _central_fd_jacobian(asm_b, u)
+        rel_b = float(np.linalg.norm(J_b - J_b_fd) / np.linalg.norm(J_b_fd))
+        assert rel_b < 1e-7, f"Bingham Q2 (var_visc={var_visc}) rel_err={rel_b:.3e}"
+
+
+def test_q2_spatially_varying_mu_and_rans_and_boiling_variable_viscosity() -> None:
+    """Option B2 vanishes for constant mu, activates for spatially varying mu(x), and has exact Q2 tangents for RANS and boiling."""
+    geom = make_unit_square_mesh(1, 1, cell_type="quad9")
+    dm_vp = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    rng = np.random.default_rng(29)
+    u_vp = 0.5 + 0.3 * rng.standard_normal(dm_vp.n_dofs)
+
+    # 1. Constant mu: Option A and Option B2 produce identical residuals
+    mdb_c = MaterialDB()
+    mdb_c.define_material("const", rho=1.0, mu=0.25)
+    wf_a = IncompressibleNavierStokesForm("v", "p", domains=("domain",), variable_viscosity_stabilization=False)
+    wf_b = IncompressibleNavierStokesForm("v", "p", domains=("domain",), variable_viscosity_stabilization=True)
+    mdb_c.assign("domain", wf_a, "const")
+    mdb_c.assign("domain", wf_b, "const")
+    R_a = Assembler(geom, dm_vp, mdb_c, [wf_a]).assemble_residual(u=u_vp)
+    R_b = Assembler(geom, dm_vp, mdb_c, [wf_b]).assemble_residual(u=u_vp)
+    np.testing.assert_allclose(R_a, R_b, atol=1e-13, rtol=1e-13)
+
+    # 2. Spatially varying mu(x, y): Option B2 modifies residual and matches FD Jacobian
+    mdb_x = MaterialDB()
+    mdb_x.define_material("var_mu", rho=1.0, mu=lambda coords: 0.1 + 0.8 * coords[..., 0] + 0.4 * coords[..., 1])
+    wf_x_a = IncompressibleNavierStokesForm("v", "p", domains=("domain",), variable_viscosity_stabilization=False)
+    wf_x_b = IncompressibleNavierStokesForm("v", "p", domains=("domain",), variable_viscosity_stabilization=True)
+    mdb_x.assign("domain", wf_x_a, "var_mu")
+    mdb_x.assign("domain", wf_x_b, "var_mu")
+    asm_x_b = Assembler(geom, dm_vp, mdb_x, [wf_x_b])
+    R_xa = Assembler(geom, dm_vp, mdb_x, [wf_x_a]).assemble_residual(u=u_vp)
+    R_xb = asm_x_b.assemble_residual(u=u_vp)
+    assert np.linalg.norm(R_xb - R_xa) > 1e-3
+    J_xb = asm_x_b.assemble_jacobian(u=u_vp).toarray()
+    J_xb_fd = _central_fd_jacobian(asm_x_b, u_vp)
+    assert np.linalg.norm(J_xb - J_xb_fd) / np.linalg.norm(J_xb_fd) < 1e-7
+
+    # 3. RANS Spalart-Allmaras on Q2 (v, p, nu_tilde): exact coupled Jacobian
+    dm_rans = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("nu_tilde", 1)])
+    u_rans = np.zeros(dm_rans.n_dofs)
+    u_rans[: dm_vp.n_dofs] = u_vp
+    u_rans[dm_vp.n_dofs :] = 0.05 + 0.02 * rng.random(geom.n_nodes)
+    mdb_r = MaterialDB()
+    mdb_r.define_material("air", rho=1.0, mu=0.01)
+    wf_r = RANSNavierStokesForm("v", "p", domains=("domain",), turb_model="spalart_allmaras", rho=1.0, mu=0.01)
+    assert wf_r.variable_viscosity_stabilization is True
+    mdb_r.assign("domain", wf_r, "air")
+    asm_r = Assembler(geom, dm_rans, mdb_r, [wf_r])
+    J_r = asm_r.assemble_jacobian(u=u_rans).toarray()
+    J_r_fd = _central_fd_jacobian(asm_r, u_rans)
+    rel_r = float(np.linalg.norm(J_r - J_r_fd) / np.linalg.norm(J_r_fd))
+    assert rel_r < 1e-7, f"RANS SA Q2 rel_err={rel_r:.3e}"
+
+    # 4. LowMachBoilingFlowForm on Q2 with h-dependent rho(h) and mu(h): exact coupled Jacobian
+    dm_boil = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("h", 1)])
+    u_boil = np.zeros(dm_boil.n_dofs)
+    u_boil[: dm_vp.n_dofs] = u_vp
+    u_boil[dm_vp.n_dofs :] = 1.0 + 0.5 * rng.random(geom.n_nodes)
+    mdb_boil = MaterialDB()
+    mdb_boil.define_material(
+        "fluid_h",
+        rho=lambda h: 1.0 + 0.3 / (1.0 + h * h),
+        mu=lambda h: 0.05 + 0.2 * np.exp(-0.5 * h),
+        k=0.1,
+        cp=1.0,
+    )
+    wf_boil = LowMachBoilingFlowForm("v", "p", "h", domains=("domain",), mode="verbose")
+    assert wf_boil.variable_viscosity_stabilization is True
+    mdb_boil.assign("domain", wf_boil, "fluid_h")
+    asm_boil = Assembler(geom, dm_boil, mdb_boil, [wf_boil])
+    J_boil = asm_boil.assemble_jacobian(u=u_boil).toarray()
+    J_boil_fd = _central_fd_jacobian(asm_boil, u_boil, eps=1e-6)
+    rel_boil = float(np.linalg.norm(J_boil - J_boil_fd) / np.linalg.norm(J_boil_fd))
+    assert rel_boil < 1e-5, f"LowMachBoiling Q2 rel_err={rel_boil:.3e}"

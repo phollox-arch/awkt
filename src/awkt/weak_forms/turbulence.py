@@ -454,6 +454,7 @@ class LESNavierStokesForm(IncompressibleNavierStokesForm):
         v_ref: float = 1e-12,
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
+        variable_viscosity_stabilization: bool = True,
     ) -> None:
         """Initialize LES incompressible Navier-Stokes weak form."""
         model_norm = model.lower()
@@ -472,6 +473,7 @@ class LESNavierStokesForm(IncompressibleNavierStokesForm):
             v_ref=v_ref,
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
+            variable_viscosity_stabilization=variable_viscosity_stabilization,
         )
         self.model = model_norm
         self.cs = float(cs)
@@ -736,6 +738,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         pressure_penalty: float = 0.0,
         quadrature_order: Optional[int] = None,
         name: str = "rans_navier_stokes",
+        variable_viscosity_stabilization: bool = True,
     ) -> None:
         """Initialize coupled RANS incompressible Navier-Stokes weak form."""
         tm = turb_model.lower()
@@ -756,6 +759,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
             v_ref=v_ref,
             pressure_penalty=pressure_penalty,
             quadrature_order=quadrature_order,
+            variable_viscosity_stabilization=variable_viscosity_stabilization,
         )
         self.turb_model = tm
         self.nu_tilde_field = nu_tilde_field
@@ -844,48 +848,86 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
 
         dtau_dmu: Optional[NDArray[np.float64]] = None
+        tau_supg_r: Optional[NDArray[np.float64]] = None
+        tau_pspg_r: Optional[NDArray[np.float64]] = None
         v_dot_gN: Optional[NDArray[np.float64]] = None
         r_m: Optional[NDArray[np.float64]] = None
         gN_dot_rm: Optional[NDArray[np.float64]] = None
+        lap_plus_gdv = self._last_lap_plus_gdv
+        gN_dot_lpg: Optional[NDArray[np.float64]] = None
+        U_supg_r: Optional[NDArray[np.float64]] = None
+        U_pspg_r: Optional[NDArray[np.float64]] = None
+        inv_rho = 1.0 / rho
         if self.stabilization:
             mu_eff = mu_mol + mu_t
             vol = np.sum(ctx.jxw, axis=1)
-            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None]
+            p_ord = float(max(ctx.polynomial_order, 1))
+            h_e = np.power(np.maximum(vol, 1e-30), 1.0 / d)[:, None] / p_ord
             tau_base = 1.0 / np.sqrt(self._last_denom_sq)
+            tau_supg_r = self.supg_scale * tau_base
+            tau_pspg_r = self.pspg_scale * tau_base
             c_visc = 32.0 * mu_eff / ((rho * h_e * h_e) ** 2)
             dtau_dmu = -0.5 * tau_base * c_visc / self._last_denom_sq
-            conv = np.einsum("eqj,eqij->eqi", v, grad_v)
-            r_m = rho[..., None] * conv + grad_p - bf
-            inv_dt = (
-                1.0 / ctx.dt
-                if (ctx.dt is not None and ctx.dt > 0.0 and self.vel_field in ctx.field_values_prev)
-                else 0.0
-            )
-            if inv_dt > 0.0:
-                r_m = r_m + (rho * inv_dt)[..., None] * (v - ctx.field_values_prev[self.vel_field])
+            r_m = self._last_r_m
             if self.supg_scale != 0.0:
                 v_dot_gN = np.einsum("eqk,eqak->eqa", v, ctx.grad_N)
+                if self._last_mu_proj_op is not None:
+                    two_eps_gN = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
+                    W_supg_r = np.einsum("eq,eqa,eqic,eq->eaic", tau_supg_r, v_dot_gN, two_eps_gN, ctx.jxw)
+                    U_supg_r = np.einsum("eaic,ecr->eair", W_supg_r, self._last_mu_proj_op)
             if self.pspg_scale != 0.0:
                 gN_dot_rm = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m)
+                if lap_plus_gdv is not None:
+                    gN_dot_lpg = np.einsum("eqai,eqi->eqa", ctx.grad_N, lap_plus_gdv)
+                if self._last_mu_proj_op is not None:
+                    two_eps_gN_p = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
+                    gN_two_eps_gN = np.einsum("eqai,eqic->eqac", ctx.grad_N, two_eps_gN_p)
+                    W_pspg_r = np.einsum("eq,eq,eqac,eq->eac", tau_pspg_r, inv_rho, gN_two_eps_gN, ctx.jxw)
+                    U_pspg_r = np.einsum("eac,ecr->ear", W_pspg_r, self._last_mu_proj_op)
 
         for t_idx, dmu_dphi in enumerate(dmu_list):
             col_offset = n_vp + t_idx * N
             K_v_phi = np.einsum("eq,eqij,eqaj,qb,eq->eaib", dmu_dphi, two_eps, ctx.grad_N, ctx.N, ctx.jxw)
             if dtau_dmu is not None and r_m is not None:
                 dtau_dphi = dtau_dmu * dmu_dphi
-                if self.supg_scale != 0.0 and v_dot_gN is not None:
+                if self.supg_scale != 0.0 and v_dot_gN is not None and tau_supg_r is not None:
                     K_v_phi = K_v_phi + np.einsum(
                         "eq,eqa,eqi,qb,eq->eaib", self.supg_scale * dtau_dphi, v_dot_gN, r_m, ctx.N, ctx.jxw
                     )
-                if self.pspg_scale != 0.0 and gN_dot_rm is not None:
-                    Ke[:, n_v:n_vp, col_offset : col_offset + N] = np.einsum(
+                    if lap_plus_gdv is not None:
+                        K_v_phi = K_v_phi - np.einsum(
+                            "eq,eq,eqa,eqi,qb,eq->eaib",
+                            tau_supg_r,
+                            dmu_dphi,
+                            v_dot_gN,
+                            lap_plus_gdv,
+                            ctx.N,
+                            ctx.jxw,
+                        )
+                    if U_supg_r is not None:
+                        K_v_phi = K_v_phi - np.einsum("eair,er,rb->eaib", U_supg_r, dmu_dphi, ctx.N)
+                if self.pspg_scale != 0.0 and gN_dot_rm is not None and tau_pspg_r is not None:
+                    K_p_phi = np.einsum(
                         "eq,eq,eqa,qb,eq->eab",
                         self.pspg_scale * dtau_dphi,
-                        1.0 / rho,
+                        inv_rho,
                         gN_dot_rm,
                         ctx.N,
                         ctx.jxw,
                     )
+                    if gN_dot_lpg is not None:
+                        K_p_phi = K_p_phi - np.einsum(
+                            "eq,eq,eq,eqa,qb,eq->eab",
+                            tau_pspg_r,
+                            inv_rho,
+                            dmu_dphi,
+                            gN_dot_lpg,
+                            ctx.N,
+                            ctx.jxw,
+                        )
+                    if U_pspg_r is not None:
+                        K_p_phi = K_p_phi - np.einsum("ear,er,rb->eab", U_pspg_r, dmu_dphi, ctx.N)
+                    Ke[:, n_v:n_vp, col_offset : col_offset + N] = K_p_phi
             Ke[:, :n_v, col_offset : col_offset + N] = K_v_phi.reshape(E, n_v, N)
 
         return Ke, Re
