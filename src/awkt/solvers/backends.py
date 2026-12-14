@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Literal, Optional, Tuple, Union
+from typing import Any, Dict, Literal, Mapping, Optional, Tuple, Union
 import numpy as np
 import scipy.linalg as la
 import scipy.sparse as sp
@@ -229,8 +229,21 @@ class PETScBackend(LinearBackend):
         atol: float = 1e-12,
         max_it: int = 5000,
         comm: Optional[Any] = None,
+        petsc_options: Optional[Mapping[str, Any]] = None,
     ) -> None:
-        """Configure PETSc KSP/PC options and MPI communicator (defaults to ``COMM_SELF``)."""
+        """Configure PETSc KSP/PC options and MPI communicator (defaults to ``COMM_SELF``).
+
+        Args:
+            ksp_type: PETSc Krylov method (e.g. ``"gmres"``, ``"cg"``, ``"bcgs"``).
+            pc_type: PETSc preconditioner (e.g. ``"ilu"``, ``"asm"``, ``"gamg"``, ``"lu"``).
+            rtol: Relative residual tolerance.
+            atol: Absolute residual tolerance.
+            max_it: Maximum Krylov iterations.
+            comm: Optional MPI communicator (defaults to ``PETSc.COMM_SELF``).
+            petsc_options: Optional mapping of extra KSP/PC options (without leading
+                ``-``), e.g. ``{"ksp_gmres_restart": 150, "pc_factor_levels": 1,
+                "pc_factor_mat_ordering_type": "rcm", "pc_factor_shift_type": "nonzero"}``.
+        """
         if not str(ksp_type).strip():
             raise ValueError("PETScBackend ksp_type must be a non-empty string.")
         if not str(pc_type).strip():
@@ -239,6 +252,16 @@ class PETScBackend(LinearBackend):
             raise ValueError(f"PETScBackend rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
         if max_it < 1:
             raise ValueError(f"PETScBackend max_it must be >= 1, got {max_it}.")
+
+        norm_opts: Dict[str, Any] = {}
+        if petsc_options is not None:
+            if not isinstance(petsc_options, Mapping):
+                raise TypeError(f"petsc_options must be a mapping, got {type(petsc_options).__name__}.")
+            for raw_k, val in petsc_options.items():
+                key = str(raw_k).strip().lstrip("-")
+                if not key:
+                    raise ValueError("petsc_options keys must be non-empty strings.")
+                norm_opts[key] = val
 
         try:
             from petsc4py import PETSc
@@ -255,6 +278,7 @@ class PETScBackend(LinearBackend):
         self.atol = float(atol)
         self.max_it = int(max_it)
         self.comm = comm if comm is not None else PETSc.COMM_SELF
+        self.petsc_options: Dict[str, Any] = norm_opts
 
     def to_petsc_mat(self, A: sp.csr_matrix) -> Any:
         """Convert a SciPy CSR matrix into a ``PETSc.Mat``."""
@@ -283,7 +307,19 @@ class PETScBackend(LinearBackend):
         ksp.setType(self.ksp_type)
         ksp.getPC().setType(self.pc_type)
         ksp.setTolerances(rtol=self.rtol, atol=self.atol, max_it=self.max_it)
-        ksp.setFromOptions()
+        if self.petsc_options:
+            prefix = f"awkt_{id(self)}_"
+            ksp.setOptionsPrefix(prefix)
+            opts = PETSc.Options(prefix)
+            for opt_k, opt_v in self.petsc_options.items():
+                opts[opt_k] = opt_v
+            try:
+                ksp.setFromOptions()
+            finally:
+                for opt_k in self.petsc_options:
+                    opts.delValue(opt_k)
+        else:
+            ksp.setFromOptions()
         ksp.solve(rhs, sol)
 
         reason = ksp.getConvergedReason()

@@ -75,6 +75,7 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 
 ## Roadmap: features still to be included
 
+- **Log-transformed `ln(ω)` (or stabilized `ω`) `k–ω SST` formulation**: Mitigate localized `Cp`/`ω` stiffness spikes in `KOmegaSSTForm` on coarse 3D high-Reynolds meshes.
 - **Mixed-order Taylor–Hood elements (`P2–P1`, `Q2–Q1`)**: Support distinct polynomial orders per field on the same mesh block (e.g. quadratic velocity + linear pressure) for LBB-stable, stabilization-free Navier–Stokes and linear stability analysis (LSA) without PSPG artificial damping.
 - Vortex and eddy visualization: Q-criteria, lambda2, Delta criterion.
 - Finite-time Lyapunov exponents (FTLE) computation.

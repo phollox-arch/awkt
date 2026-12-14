@@ -316,8 +316,22 @@ def make_wall_distance_callable(
     geometry: Geometry,
     wall_boundaries: Sequence[TagIdentifier],
     min_dist: float = 1e-9,
+    wall_offset: float = 0.0,
 ) -> Callable[[NDArray[np.float64], float], NDArray[np.float64]]:
-    """Build a callable returning exact Euclidean distance to ``wall_boundaries`` facets."""
+    """Build a callable returning exact Euclidean distance to ``wall_boundaries`` facets.
+
+    Args:
+        geometry: Mesh geometry containing wall boundary elements.
+        wall_boundaries: Boundary physical tag IDs or names representing solid walls.
+        min_dist: Minimum positive distance floor (default ``1e-9``).
+        wall_offset: Optional non-negative log-layer offset added to every queried
+            distance (``d_w,eff = d_w + wall_offset``). Set ``wall_offset=y_wall``
+            when pairing with :class:`TurbulentWallLawBCForm` so wall-function
+            boundaries do not trigger a ``1 / d_w^2`` singularity.
+    """
+    offset = float(wall_offset)
+    if offset < 0.0:
+        raise ValueError(f"wall_offset must be >= 0.0, got {wall_offset}.")
     wall_pts, primitives = _extract_wall_primitives(geometry, wall_boundaries)
     tree = cKDTree(wall_pts)
     d = geometry.spatial_dim
@@ -331,13 +345,13 @@ def make_wall_distance_callable(
         pts = np.ascontiguousarray(arr.reshape(-1, d), dtype=np.float64)
         ub_dists, _ = tree.query(pts)
         if primitives is None:
-            return np.maximum(ub_dists, floor).reshape(orig_shape)
+            return np.maximum(ub_dists + offset, floor).reshape(orig_shape)
         ub_sq = np.ascontiguousarray(ub_dists * ub_dists + 1e-30, dtype=np.float64)
         if d == 2:
             dists = _exact_dist_segments_2d(pts, primitives[0], primitives[1], ub_sq)
         else:
             dists = _exact_dist_triangles_3d(pts, primitives[0], primitives[1], primitives[2], ub_sq)
-        return np.maximum(dists, floor).reshape(orig_shape)
+        return np.maximum(dists + offset, floor).reshape(orig_shape)
 
     return _eval_wall_distance
 
@@ -346,9 +360,12 @@ def compute_wall_distance(
     geometry: Geometry,
     wall_boundaries: Sequence[TagIdentifier],
     min_dist: float = 0.0,
+    wall_offset: float = 0.0,
 ) -> NDArray[np.float64]:
-    """Compute nodal Euclidean wall distance ``d_w`` from ``wall_boundaries`` via ``cKDTree``."""
-    fn = make_wall_distance_callable(geometry, wall_boundaries, min_dist=min_dist)
+    """Compute nodal Euclidean wall distance ``d_w + wall_offset`` from ``wall_boundaries``."""
+    fn = make_wall_distance_callable(
+        geometry, wall_boundaries, min_dist=min_dist, wall_offset=wall_offset
+    )
     return fn(geometry.coords, 0.0)
 
 
@@ -1141,28 +1158,31 @@ class SpalartAllmarasForm(WeakForm):
             return None, Re
 
         Ke = np.zeros((E, n_edof, n_edof), dtype=np.float64)
-        eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
-        for a in range(N):
-            na = ctx.N[:, a][None, :]  # (1, Q)
-            gna = ctx.grad_N[:, :, a, :]  # (E, Q, d)
-            for comp in range(d):
-                dv = np.zeros_like(v)
-                dv[..., comp] = na * eps_v
-                dgv = np.zeros_like(grad_v)
-                dgv[:, :, comp, :] = gna * eps_v[..., None]
-                rp = self._sa_residual_blocks(ctx, v + dv, grad_v + dgv, nt, grad_nt, d_w, nu_mol)
-                rm = self._sa_residual_blocks(ctx, v - dv, grad_v - dgv, nt, grad_nt, d_w, nu_mol)
-                Ke[:, n_v:, a * d + comp] = (rp - rm) / (2.0 * eps_v)
+        active = set(ctx.active_fields) if ctx.active_fields is not None else None
+        if active is None or self.vel_field in active:
+            eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
+            for a in range(N):
+                na = ctx.N[:, a][None, :]  # (1, Q)
+                gna = ctx.grad_N[:, :, a, :]  # (E, Q, d)
+                for comp in range(d):
+                    dv = np.zeros_like(v)
+                    dv[..., comp] = na * eps_v
+                    dgv = np.zeros_like(grad_v)
+                    dgv[:, :, comp, :] = gna * eps_v[..., None]
+                    rp = self._sa_residual_blocks(ctx, v + dv, grad_v + dgv, nt, grad_nt, d_w, nu_mol)
+                    rm = self._sa_residual_blocks(ctx, v - dv, grad_v - dgv, nt, grad_nt, d_w, nu_mol)
+                    Ke[:, n_v:, a * d + comp] = (rp - rm) / (2.0 * eps_v)
 
-        eps_nt = 1e-7 * np.maximum(
-            np.maximum(np.max(np.abs(nt), axis=1), np.max(nu_mol, axis=1)), 1e-4
-        )[:, None]  # (E, 1)
-        for a in range(N):
-            dnt = ctx.N[:, a][None, :] * eps_nt
-            dgnt = ctx.grad_N[:, :, a, :] * eps_nt[..., None]
-            rp = self._sa_residual_blocks(ctx, v, grad_v, nt + dnt, grad_nt + dgnt, d_w, nu_mol)
-            rm = self._sa_residual_blocks(ctx, v, grad_v, nt - dnt, grad_nt - dgnt, d_w, nu_mol)
-            Ke[:, n_v:, n_v + a] = (rp - rm) / (2.0 * eps_nt)
+        if active is None or self.nu_tilde_field in active:
+            eps_nt = 1e-7 * np.maximum(
+                np.maximum(np.max(np.abs(nt), axis=1), np.max(nu_mol, axis=1)), 1e-4
+            )[:, None]  # (E, 1)
+            for a in range(N):
+                dnt = ctx.N[:, a][None, :] * eps_nt
+                dgnt = ctx.grad_N[:, :, a, :] * eps_nt[..., None]
+                rp = self._sa_residual_blocks(ctx, v, grad_v, nt + dnt, grad_nt + dgnt, d_w, nu_mol)
+                rm = self._sa_residual_blocks(ctx, v, grad_v, nt - dnt, grad_nt - dgnt, d_w, nu_mol)
+                Ke[:, n_v:, n_v + a] = (rp - rm) / (2.0 * eps_nt)
         return Ke, Re
 
     def compute_element_mass(self, ctx: ElementEvalContext) -> NDArray[np.float64]:
@@ -1361,45 +1381,50 @@ class KOmegaSSTForm(WeakForm):
             Ke[:, n_v : n_v + N, col_idx] = (rk_p - rk_m) * inv_2e
             Ke[:, n_v + N :, col_idx] = (rw_p - rw_m) * inv_2e
 
-        eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
-        for a in range(N):
-            na = ctx.N[:, a][None, :]
-            gna = ctx.grad_N[:, :, a, :]
-            for comp in range(d):
-                dv = np.zeros_like(v)
-                dv[..., comp] = na * eps_v
-                dgv = np.zeros_like(grad_v)
-                dgv[:, :, comp, :] = gna * eps_v[..., None]
+        active = set(ctx.active_fields) if ctx.active_fields is not None else None
+        if active is None or self.vel_field in active:
+            eps_v = 1e-7 * np.maximum(np.max(np.abs(v), axis=(1, 2)), 1.0)[:, None]  # (E, 1)
+            for a in range(N):
+                na = ctx.N[:, a][None, :]
+                gna = ctx.grad_N[:, :, a, :]
+                for comp in range(d):
+                    dv = np.zeros_like(v)
+                    dv[..., comp] = na * eps_v
+                    dgv = np.zeros_like(grad_v)
+                    dgv[:, :, comp, :] = gna * eps_v[..., None]
+                    rkp, rwp = self._sst_residual_blocks(
+                        ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                    )
+                    rkm, rwm = self._sst_residual_blocks(
+                        ctx, v - dv, grad_v - dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                    )
+                    _write_col(a * d + comp, rkp, rwp, rkm, rwm, eps_v)
+
+        if active is None or self.k_field in active:
+            eps_k = 1e-7 * np.maximum(np.max(np.abs(k_val), axis=1), 1e-4)[:, None]  # (E, 1)
+            for a in range(N):
+                dk = ctx.N[:, a][None, :] * eps_k
+                dgk = ctx.grad_N[:, :, a, :] * eps_k[..., None]
                 rkp, rwp = self._sst_residual_blocks(
-                    ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol
                 )
                 rkm, rwm = self._sst_residual_blocks(
-                    ctx, v - dv, grad_v - dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val - dk, grad_k - dgk, w_val, grad_w, d_w, rho, mu_mol
                 )
-                _write_col(a * d + comp, rkp, rwp, rkm, rwm, eps_v)
+                _write_col(n_v + a, rkp, rwp, rkm, rwm, eps_k)
 
-        eps_k = 1e-7 * np.maximum(np.max(np.abs(k_val), axis=1), 1e-4)[:, None]  # (E, 1)
-        eps_w = 1e-7 * np.maximum(np.max(np.abs(w_val), axis=1), 1.0)[:, None]  # (E, 1)
-        for a in range(N):
-            dk = ctx.N[:, a][None, :] * eps_k
-            dgk = ctx.grad_N[:, :, a, :] * eps_k[..., None]
-            rkp, rwp = self._sst_residual_blocks(
-                ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol
-            )
-            rkm, rwm = self._sst_residual_blocks(
-                ctx, v, grad_v, k_val - dk, grad_k - dgk, w_val, grad_w, d_w, rho, mu_mol
-            )
-            _write_col(n_v + a, rkp, rwp, rkm, rwm, eps_k)
-
-            dw = ctx.N[:, a][None, :] * eps_w
-            dgw = ctx.grad_N[:, :, a, :] * eps_w[..., None]
-            rkp, rwp = self._sst_residual_blocks(
-                ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol
-            )
-            rkm, rwm = self._sst_residual_blocks(
-                ctx, v, grad_v, k_val, grad_k, w_val - dw, grad_w - dgw, d_w, rho, mu_mol
-            )
-            _write_col(n_v + N + a, rkp, rwp, rkm, rwm, eps_w)
+        if active is None or self.omega_field in active:
+            eps_w = 1e-7 * np.maximum(np.max(np.abs(w_val), axis=1), 1.0)[:, None]  # (E, 1)
+            for a in range(N):
+                dw = ctx.N[:, a][None, :] * eps_w
+                dgw = ctx.grad_N[:, :, a, :] * eps_w[..., None]
+                rkp, rwp = self._sst_residual_blocks(
+                    ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol
+                )
+                rkm, rwm = self._sst_residual_blocks(
+                    ctx, v, grad_v, k_val, grad_k, w_val - dw, grad_w - dgw, d_w, rho, mu_mol
+                )
+                _write_col(n_v + N + a, rkp, rwp, rkm, rwm, eps_w)
 
         return Ke, Re
 

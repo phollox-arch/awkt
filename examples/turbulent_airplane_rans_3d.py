@@ -174,21 +174,26 @@ def compute_vorticity_and_q_criterion(
 
 
 def _configure_petsc_backend() -> PETScBackend:
-    """Configure PETSc GMRES(120) + ILU(1) with RCM ordering for 3D saddle-point RANS."""
+    """Configure PETSc GMRES(150) + ILU(1) with RCM ordering for 3D saddle-point RANS."""
     try:
-        from petsc4py import PETSc
+        return PETScBackend(
+            ksp_type="gmres",
+            pc_type="ilu",
+            rtol=1e-4,
+            atol=1e-8,
+            max_it=1200,
+            petsc_options={
+                "ksp_gmres_restart": 150,
+                "pc_factor_levels": 1,
+                "pc_factor_mat_ordering_type": "rcm",
+                "pc_factor_shift_type": "nonzero",
+                "pc_factor_shift_amount": 1e-10,
+            },
+        )
     except ImportError as exc:
         raise RuntimeError(
             "3D airplane RANS requires PETSc (petsc4py). Install it with `pip install -e .[petsc]`."
         ) from exc
-
-    opts = PETSc.Options()
-    opts["ksp_gmres_restart"] = 150
-    opts["pc_factor_levels"] = 1
-    opts["pc_factor_mat_ordering_type"] = "rcm"
-    opts["pc_factor_shift_type"] = "nonzero"
-    opts["pc_factor_shift_amount"] = 1e-10
-    return PETScBackend(ksp_type="gmres", pc_type="ilu", rtol=1e-4, atol=1e-8, max_it=1200)
 
 
 def _export_solution_vtu(
@@ -338,17 +343,12 @@ def solve_sa(
         mu=mu,
         normal_penalty=50.0,
     )
-    # Wall-law offset: with TurbulentWallLawBCForm(y_wall), the computational wall sits at
-    # distance y_wall from the physical no-slip wall (avoids 1/d_w^2 = 1e16 singularity at d_w=0)
-    def wall_dist_eff(c: NDArray[np.float64]) -> NDArray[np.float64]:
-        return wall_dist(c) + y_wall
-
     u_tau_est = 0.035 * float(np.linalg.norm(u_vec))
     nt_wall = 0.41 * u_tau_est * y_wall
     wf_sa = SpalartAllmarasForm(
         vel_field="v",
         nu_tilde_field="nu_tilde",
-        wall_distance=wall_dist_eff,
+        wall_distance=wall_dist,
         domains=("fluid",),
         rho=rho,
         mu=mu,
@@ -423,9 +423,6 @@ def solve_sst(
         f"k_inf={k_inf:.2e}, omega_inf={omega_inf:.2f}, omega_wall={omega_wall:.2f}) ==="
     )
 
-    def wall_dist_eff(c: NDArray[np.float64]) -> NDArray[np.float64]:
-        return wall_dist(c) + y_wall
-
     mdb = MaterialDB()
     mdb.define_material("air", rho=rho, mu=mu)
     wf_mom = RANSNavierStokesForm(
@@ -434,7 +431,7 @@ def solve_sst(
         k_field="k",
         omega_field="omega",
         turb_model="k_omega_sst",
-        wall_distance=wall_dist_eff,
+        wall_distance=wall_dist,
         domains=("fluid",),
         rho=rho,
         mu=mu,
@@ -453,7 +450,7 @@ def solve_sst(
         vel_field="v",
         k_field="k",
         omega_field="omega",
-        wall_distance=wall_dist_eff,
+        wall_distance=wall_dist,
         domains=("fluid",),
         rho=rho,
         mu=mu,
@@ -555,10 +552,11 @@ def run_airplane_rans(
         f"Scaled Jacobian median={stats['median_scaled_j']:.3f}, p05={stats['p05_scaled_j']:.3f}"
     )
 
+    y_wall = 0.015 if resolution == "coarse" else 0.008
     t0 = time.perf_counter()
-    wall_dist = make_wall_distance_callable(geom, wall_boundaries=("aircraft_wall",))
+    wall_dist = make_wall_distance_callable(geom, wall_boundaries=("aircraft_wall",), wall_offset=y_wall)
     d_w_nodes = wall_dist(geom.coords)
-    print(f"  Exact 3D wall distance precomputed in {time.perf_counter() - t0:.2f} s.")
+    print(f"  Exact 3D wall distance (wall_offset={y_wall}) precomputed in {time.perf_counter() - t0:.2f} s.")
 
     rho = 1.0
     u_inf = 1.0
@@ -566,7 +564,6 @@ def run_airplane_rans(
     alpha = np.deg2rad(alpha_deg)
     u_vec = np.array([u_inf * np.cos(alpha), 0.0, u_inf * np.sin(alpha)], dtype=np.float64)
     mu = rho * u_inf * chord / re_chord
-    y_wall = 0.015 if resolution == "coarse" else 0.008
     print(f"  Cruise flow: U_inf={u_inf:.2f}, alpha={alpha_deg:.1f} deg, Re_c={re_chord:.2e}, mu={mu:.3e}")
 
     t_pot = time.perf_counter()

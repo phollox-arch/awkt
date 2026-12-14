@@ -270,3 +270,66 @@ def test_segregated_turbulent_channel_sa_and_sst() -> None:
 
     diag_sst = evaluate_turbulence_eddy_viscosity("k_omega_sst", geom, dm_sst, sol_sst, rho=rho, mu=mu)
     assert diag_sst["viscosity_ratio"].max() > 5.0
+
+
+def test_wall_offset_and_segregated_active_field_column_skipping() -> None:
+    """Verify wall_offset shifts d_w cleanly and active_fields skips inactive FD columns identically."""
+    geom = make_unit_square_mesh(3, 3, cell_type="quad4")
+
+    # 1. wall_offset shifts exact wall distance everywhere and rejects negative values
+    d_zero = compute_wall_distance(geom, wall_boundaries=("bottom",))
+    d_off = compute_wall_distance(geom, wall_boundaries=("bottom",), wall_offset=0.025)
+    np.testing.assert_allclose(d_off, d_zero + 0.025, rtol=1e-12, atol=1e-12)
+    try:
+        make_wall_distance_callable(geom, wall_boundaries=("bottom",), wall_offset=-0.01)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for negative wall_offset.")
+
+    # 2. active_fields=('nu_tilde',) produces bit-for-bit identical diagonal block to full assembly
+    mdb = MaterialDB()
+    mdb.define_material("air", rho=1.0, mu=1e-3, wall_distance=make_wall_distance_callable(geom, ("bottom",), wall_offset=0.02))
+    wf_sa = SpalartAllmarasForm("v", "nu_tilde", domains=("domain",))
+    mdb.assign("domain", wf_sa, "air")
+    dm_sa = DOFManager(geom, [Field("v", 2), Field("nu_tilde", 1)])
+    asm_sa = Assembler(geom, dm_sa, mdb, [wf_sa])
+    rng = np.random.default_rng(19)
+    u_sa = 0.2 + 0.1 * rng.random(dm_sa.n_dofs)
+
+    J_full, R_full = asm_sa.assemble_system(u=u_sa)
+    J_act, R_act = asm_sa.assemble_system(u=u_sa, active_fields=("nu_tilde",))
+    nt_dofs = np.arange(dm_sa.field_slices["nu_tilde"].start, dm_sa.field_slices["nu_tilde"].stop)
+    v_dofs = np.arange(dm_sa.field_slices["v"].start, dm_sa.field_slices["v"].stop)
+    np.testing.assert_allclose(R_act[nt_dofs], R_full[nt_dofs], rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(
+        J_act[nt_dofs][:, nt_dofs].toarray(),
+        J_full[nt_dofs][:, nt_dofs].toarray(),
+        rtol=1e-14,
+        atol=1e-14,
+    )
+    # Off-diagonal velocity columns were skipped (strictly zero)
+    assert np.max(np.abs(J_act[nt_dofs][:, v_dofs].toarray())) == 0.0
+
+    # 3. Same check for KOmegaSSTForm with active_fields=('k', 'omega')
+    wf_sst = KOmegaSSTForm("v", "k", "omega", domains=("domain",))
+    mdb.assign("domain", wf_sst, "air")
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("k", 1), Field("omega", 1)])
+    asm_sst = Assembler(geom, dm_sst, mdb, [wf_sst])
+    u_sst = 0.5 + 0.2 * rng.random(dm_sst.n_dofs)
+
+    J_sf, R_sf = asm_sst.assemble_system(u=u_sst)
+    J_sa, R_sa = asm_sst.assemble_system(u=u_sst, active_fields=("k", "omega"))
+    kw_dofs = np.concatenate([
+        np.arange(dm_sst.field_slices["k"].start, dm_sst.field_slices["k"].stop),
+        np.arange(dm_sst.field_slices["omega"].start, dm_sst.field_slices["omega"].stop),
+    ])
+    vs_dofs = np.arange(dm_sst.field_slices["v"].start, dm_sst.field_slices["v"].stop)
+    np.testing.assert_allclose(R_sa[kw_dofs], R_sf[kw_dofs], rtol=1e-14, atol=1e-14)
+    np.testing.assert_allclose(
+        J_sa[kw_dofs][:, kw_dofs].toarray(),
+        J_sf[kw_dofs][:, kw_dofs].toarray(),
+        rtol=1e-14,
+        atol=1e-14,
+    )
+    assert np.max(np.abs(J_sa[kw_dofs][:, vs_dofs].toarray())) == 0.0

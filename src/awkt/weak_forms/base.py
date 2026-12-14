@@ -77,6 +77,7 @@ class ElementEvalContext:
     polynomial_order: int = 1
     hess_N: Optional[NDArray[np.float64]] = None
     field_hessians: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    active_fields: Optional[Tuple[str, ...]] = None
 
 
 @dataclass

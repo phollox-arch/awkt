@@ -207,3 +207,34 @@ def test_slepc_complex_shift_exact_on_real_scalar_petsc() -> None:
     for j in range(2):
         res = np.linalg.norm(K @ vec_sle[:, j] - ev_sle[j] * (M @ vec_sle[:, j]))
         assert res < 1e-10
+
+
+def test_petsc_options_dict_isolation_and_solve() -> None:
+    """PETScBackend accepts petsc_options, validates keys eagerly, and applies them cleanly."""
+    import scipy.sparse as sp
+
+    # Validation happens before petsc4py import
+    try:
+        PETScBackend(petsc_options={"": 1})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for empty petsc_options key.")
+
+    _require_optional_pkg("petsc4py", "petsc")
+    A = sp.diags([-1.0, 4.0, -1.0], [-1, 0, 1], shape=(20, 20), format="csr")
+    b = np.ones(20, dtype=np.float64)
+    be = PETScBackend(
+        ksp_type="gmres",
+        pc_type="ilu",
+        rtol=1e-10,
+        petsc_options={
+            "ksp_gmres_restart": 50,
+            "pc_factor_levels": 1,
+            "pc_factor_mat_ordering_type": "rcm",
+            "-pc_factor_shift_type": "nonzero",
+        },
+    )
+    assert "pc_factor_shift_type" in be.petsc_options
+    x = be.solve_linear(A, b)
+    np.testing.assert_allclose(A @ x, b, rtol=1e-9, atol=1e-9)

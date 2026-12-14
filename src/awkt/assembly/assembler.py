@@ -556,6 +556,7 @@ class Assembler:
         time: float,
         u_prev: Optional[NDArray[np.float64]] = None,
         dt: Optional[float] = None,
+        active_fields: Optional[Tuple[str, ...]] = None,
     ) -> ElementEvalContext:
         """Interpolate current (and optional previous) fields and gradients for ``batch``."""
         n_elem = batch.connectivity.shape[0]
@@ -604,6 +605,7 @@ class Assembler:
             polynomial_order=batch.polynomial_order,
             hess_N=batch.hess_N,
             field_hessians=field_hessians,
+            active_fields=active_fields,
         )
 
     def _eval_facet_field_trace(
@@ -760,7 +762,8 @@ class Assembler:
         active_fields: Optional[Sequence[str]] = None,
     ) -> sp.csr_matrix:
         """Assemble global tangent/stiffness matrix ``J(u)`` in CSR format (optionally restricted to ``active_fields`` rows)."""
-        active_set = set(active_fields) if active_fields is not None else None
+        active_tuple = tuple(active_fields) if active_fields is not None else None
+        active_set = set(active_tuple) if active_tuple is not None else None
         needs_row_mask = False
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         for batch in self._batches:
@@ -768,7 +771,7 @@ class Assembler:
                 continue
             if active_set is not None and not set(getattr(batch.weak_form, "row_fields", batch.weak_form.fields)).issubset(active_set):
                 needs_row_mask = True
-            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
+            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt, active_fields=active_tuple)
             Ke = np.ascontiguousarray(batch.weak_form.compute_element_jacobian(ctx), dtype=np.float64)
             exp_k = (batch.elem_dofs.shape[0], batch.elem_dofs.shape[1], batch.elem_dofs.shape[1])
             if Ke.shape != exp_k:
@@ -806,7 +809,8 @@ class Assembler:
         active_fields: Optional[Sequence[str]] = None,
     ) -> Tuple[sp.csr_matrix, NDArray[np.float64]]:
         """Simultaneously assemble ``(J(u), R(u))`` in one parallel pass (optionally restricted to ``active_fields`` rows)."""
-        active_set = set(active_fields) if active_fields is not None else None
+        active_tuple = tuple(active_fields) if active_fields is not None else None
+        active_set = set(active_tuple) if active_tuple is not None else None
         needs_row_mask = False
         data = np.zeros(self.pattern.nnz, dtype=np.float64)
         R = np.zeros(self.dof_manager.n_dofs, dtype=np.float64)
@@ -815,7 +819,7 @@ class Assembler:
                 continue
             if active_set is not None and not set(getattr(batch.weak_form, "row_fields", batch.weak_form.fields)).issubset(active_set):
                 needs_row_mask = True
-            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt)
+            ctx = self._build_context(batch, u=u, time=time, u_prev=u_prev, dt=dt, active_fields=active_tuple)
             Ke, Re = batch.weak_form.compute_element_system(ctx)
             Ke_c = np.ascontiguousarray(Ke, dtype=np.float64)
             Re_c = np.ascontiguousarray(Re, dtype=np.float64)
