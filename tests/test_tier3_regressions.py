@@ -265,6 +265,24 @@ def test_q2_spatially_varying_mu_and_rans_and_boiling_variable_viscosity() -> No
     rel_r = float(np.linalg.norm(J_r - J_r_fd) / np.linalg.norm(J_r_fd))
     assert rel_r < 1e-7, f"RANS SA Q2 rel_err={rel_r:.3e}"
 
+    # 3b. RANS k-omega SST on Q2 (v, p, k, omega): exact coupled Jacobian including Bradshaw strain limiter
+    dm_sst = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("k", 1), Field("omega", 1)])
+    u_sst = np.zeros(dm_sst.n_dofs)
+    u_sst[: dm_vp.n_dofs] = u_vp
+    u_sst[dm_vp.n_dofs : dm_vp.n_dofs + geom.n_nodes] = 0.1 + 0.05 * rng.random(geom.n_nodes)
+    u_sst[dm_vp.n_dofs + geom.n_nodes :] = 1.0 + 0.5 * rng.random(geom.n_nodes)
+    for stab_flag in (False, True):
+        wf_sst = RANSNavierStokesForm(
+            "v", "p", domains=("domain",), turb_model="k_omega_sst",
+            rho=1.0, mu=0.01, wall_distance=0.1, stabilization=stab_flag,
+        )
+        mdb_r.assign("domain", wf_sst, "air")
+        asm_sst = Assembler(geom, dm_sst, mdb_r, [wf_sst])
+        J_sst = asm_sst.assemble_jacobian(u=u_sst).toarray()
+        J_sst_fd = _central_fd_jacobian(asm_sst, u_sst)
+        rel_sst = float(np.linalg.norm(J_sst - J_sst_fd) / np.linalg.norm(J_sst_fd))
+        assert rel_sst < 1e-6, f"RANS SST Q2 (stab={stab_flag}) rel_err={rel_sst:.3e}"
+
     # 4. LowMachBoilingFlowForm on Q2 with h-dependent rho(h) and mu(h): exact coupled Jacobian
     dm_boil = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("h", 1)])
     u_boil = np.zeros(dm_boil.n_dofs)

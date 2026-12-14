@@ -433,6 +433,13 @@ class LESNavierStokesForm(IncompressibleNavierStokesForm):
           recovering near-wall ``y^3`` scaling automatically.
         - ``"vreman"`` (Vreman 2004): invariant-based eddy viscosity that vanishes cleanly
           in zero-vorticity and pure laminar planar shear flows.
+
+    Note:
+        WALE and Vreman intentionally use a Picard-frozen ``mu_t`` in the momentum
+        Jacobian (omitting ``dmu_t / d(grad v)``), which is standard practice for
+        transient LES because their asymmetric velocity-gradient derivatives can
+        make the tangent indefinite and hurt iterative linear solvers while leaving
+        the residual exact.
     """
 
     def __init__(
@@ -797,6 +804,35 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
                 mu_mol,
             )
         return mu_mol + mu_t
+
+    def _eval_mu_and_tangent(
+        self, ctx: ElementEvalContext, grad_v: NDArray[np.float64]
+    ) -> Tuple[Optional[NDArray[np.float64]], Optional[NDArray[np.float64]], Optional[NDArray[np.float64]]]:
+        """Return ``(mu_eff, dmu_dS / S, eps)`` including exact SST Bradshaw-limiter strain tangent."""
+        rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+        if self.turb_model == "spalart_allmaras":
+            mu_t, _ = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
+            return mu_mol + mu_t, None, None
+
+        d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+        k_val = ctx.field_values[self.k_field]
+        w_val = ctx.field_values[self.omega_field]
+        mu_t, _k_pos, w_pos, f2 = _sst_eddy_viscosity_and_blend(
+            k_val, w_val, grad_v, d_w, rho, mu_mol
+        )
+        eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
+        s_reg = 1e-8
+        s_mag = np.sqrt(2.0 * np.sum(eps * eps, axis=(-2, -1)) + s_reg * s_reg)
+        a1 = 0.31
+        a_arg = a1 * w_pos
+        b_arg = s_mag * f2
+        diff = a_arg - b_arg
+        sm_eps = 1e-8
+        rad = np.sqrt(diff * diff + sm_eps * sm_eps)
+        denom = b_arg + 0.5 * (diff + rad)
+        ddenom_db = 0.5 * (1.0 - diff / rad)
+        dmu_ds = -(mu_t / denom) * ddenom_db * f2
+        return mu_mol + mu_t, dmu_ds / s_mag, eps
 
     def _assemble_rans(
         self, ctx: ElementEvalContext, compute_jacobian: bool
