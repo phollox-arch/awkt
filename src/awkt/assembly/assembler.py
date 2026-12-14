@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import scipy.sparse as sp
@@ -36,7 +36,7 @@ from awkt.assembly.sparsity import (
     build_csr_pattern,
     greedy_element_coloring,
 )
-from awkt.dof.dof_manager import _CELL_EDGES, DOFManager
+from awkt.dof.dof_manager import _CELL_EDGES, LINEAR_SUB_CELL, DOFManager
 from awkt.dof.fields import DirichletBC
 from awkt.materials.material_db import Material, MaterialDB
 from awkt.mesh.facets import (
@@ -77,6 +77,8 @@ class _AssemblyBatch:
     edge_dofs_map: Optional[Dict[str, NDArray[np.int64]]] = None
     polynomial_order: int = 1
     hess_N: Optional[NDArray[np.float64]] = None
+    field_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    field_grad_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
 
 
 def _compute_nedelec_basis(
@@ -336,6 +338,7 @@ class Assembler:
                                 edge_dofs_dict[fn] = f_edofs
 
                     hess_N: Optional[NDArray[np.float64]] = None
+                    J_inv_vol: Optional[NDArray[np.float64]] = None
                     if (
                         not wf.is_boundary
                         and ref_elem.ref_dim == geometry.spatial_dim
@@ -346,14 +349,46 @@ class Assembler:
                         d2N_ref = np.ascontiguousarray(ref_elem.shape_hessians(xi), dtype=np.float64)  # (Q, N, d, d)
                         X_e = geometry.coords[conn]  # (E, N, d)
                         J_mat = np.einsum("eal,qam->eqlm", X_e, dN_ref)  # (E, Q, d, d): dx_l / dxi_m
-                        J_inv = np.linalg.inv(J_mat)  # (E, Q, d, d): dxi_m / dx_j
+                        J_inv_vol = np.linalg.inv(J_mat)  # (E, Q, d, d): dxi_m / dx_j
                         d2x_dxi2 = np.einsum("eal,qamn->eqlmn", X_e, d2N_ref)  # (E, Q, d, d, d)
                         corr = np.einsum("eqal,eqlmn->eqamn", grad_N, d2x_dxi2)  # (E, Q, N, d, d)
                         diff_ref = d2N_ref[None, :, :, :, :] - corr  # (E, Q, N, d, d)
                         hess_N = np.ascontiguousarray(
-                            np.einsum("eqmj,eqnk,eqamn->eqajk", J_inv, J_inv, diff_ref),
+                            np.einsum("eqmj,eqnk,eqamn->eqajk", J_inv_vol, J_inv_vol, diff_ref),
                             dtype=np.float64,
                         )
+
+                    # Mixed-order (Taylor-Hood) per-field linear sub-basis on quadratic elements
+                    field_N_dict: Dict[str, NDArray[np.float64]] = {}
+                    field_grad_N_dict: Dict[str, NDArray[np.float64]] = {}
+                    sub_info = LINEAR_SUB_CELL.get(blk.cell_type)
+                    if sub_info is not None:
+                        lin_type, _n_corner = sub_info
+                        need_lin = [
+                            fn
+                            for fn in wf.fields
+                            if dof_manager.fields[fn].location == "nodal"
+                            and dof_manager.fields[fn].order == 1
+                        ]
+                        if need_lin:
+                            ref_lin = get_reference_element(lin_type)
+                            N_lin = np.ascontiguousarray(ref_lin.shape_functions(xi), dtype=np.float64)
+                            grad_N_lin: Optional[NDArray[np.float64]] = None
+                            if grad_N is not None and ref_elem.ref_dim == geometry.spatial_dim:
+                                if J_inv_vol is None:
+                                    X_e = geometry.coords[conn]
+                                    J_mat = np.einsum("eal,qam->eqlm", X_e, dN_ref)
+                                    J_inv_vol = np.linalg.inv(J_mat)
+                                dN_lin_ref = np.ascontiguousarray(
+                                    ref_lin.shape_gradients(xi), dtype=np.float64
+                                )
+                                grad_N_lin = np.ascontiguousarray(
+                                    np.einsum("qam,eqmj->eqaj", dN_lin_ref, J_inv_vol), dtype=np.float64
+                                )
+                            for fn in need_lin:
+                                field_N_dict[fn] = N_lin
+                                if grad_N_lin is not None:
+                                    field_grad_N_dict[fn] = grad_N_lin
 
                     color_offsets, color_elems = greedy_element_coloring(edofs, dof_manager.n_dofs)
                     pending.append(
@@ -378,6 +413,8 @@ class Assembler:
                             edge_dofs_dict,
                             ref_elem.polynomial_order,
                             hess_N,
+                            field_N_dict,
+                            field_grad_N_dict,
                         )
                     )
 
@@ -405,6 +442,8 @@ class Assembler:
             edge_dofs_dict,
             poly_order,
             hess_N,
+            field_N_dict,
+            field_grad_N_dict,
         ) in pending:
             slots = map_elem_to_csr_numba(edofs, self.pattern.indptr, self.pattern.indices)
             self._batches.append(
@@ -430,6 +469,8 @@ class Assembler:
                     edge_dofs_map=edge_dofs_dict,
                     polynomial_order=poly_order,
                     hess_N=hess_N,
+                    field_N=field_N_dict,
+                    field_grad_N=field_grad_N_dict,
                 )
             )
 
@@ -497,17 +538,20 @@ class Assembler:
             fld = self.dof_manager.fields[fname]
             if fld.location == "nodal":
                 table = self.dof_manager.node_dofs[fname]
-                node_dofs = table[batch.connectivity]  # (E, N, C)
-                u_elem = vec[node_dofs]  # (E, N, C)
+                N_f = batch.field_N.get(fname, batch.N_ref)
+                grad_N_f = batch.field_grad_N.get(fname, batch.grad_N)
+                conn_f = batch.connectivity[:, : N_f.shape[1]] if fname in batch.field_N else batch.connectivity
+                node_dofs = table[conn_f]  # (E, N_f, C)
+                u_elem = vec[node_dofs]  # (E, N_f, C)
                 if fld.n_components == 1:
                     u_s = u_elem[:, :, 0]
-                    field_values[fname] = np.einsum("qa,ea->eq", batch.N_ref, u_s)
-                    if compute_gradients and batch.grad_N is not None:
-                        field_gradients[fname] = np.einsum("eqad,ea->eqd", batch.grad_N, u_s)
+                    field_values[fname] = np.einsum("qa,ea->eq", N_f, u_s)
+                    if compute_gradients and grad_N_f is not None:
+                        field_gradients[fname] = np.einsum("eqad,ea->eqd", grad_N_f, u_s)
                 else:
-                    field_values[fname] = np.einsum("qa,eac->eqc", batch.N_ref, u_elem)
-                    if compute_gradients and batch.grad_N is not None:
-                        field_gradients[fname] = np.einsum("eqad,eac->eqcd", batch.grad_N, u_elem)
+                    field_values[fname] = np.einsum("qa,eac->eqc", N_f, u_elem)
+                    if compute_gradients and grad_N_f is not None:
+                        field_gradients[fname] = np.einsum("eqad,eac->eqcd", grad_N_f, u_elem)
             elif fld.location == "edge":
                 assert batch.edge_dofs_map is not None and batch.edge_basis is not None
                 edofs_e = batch.edge_dofs_map[fname]  # (E, n_le * C)
@@ -571,7 +615,7 @@ class Assembler:
         if batch.hess_N is not None:
             for fname in batch.weak_form.fields:
                 fld = self.dof_manager.fields[fname]
-                if fld.location == "nodal":
+                if fld.location == "nodal" and fname not in batch.field_N:
                     table = self.dof_manager.node_dofs[fname]
                     u_elem = u[table[batch.connectivity]]
                     if fld.n_components == 1:
@@ -606,6 +650,8 @@ class Assembler:
             hess_N=batch.hess_N,
             field_hessians=field_hessians,
             active_fields=active_fields,
+            field_N=batch.field_N,
+            field_grad_N=batch.field_grad_N,
         )
 
     def _eval_facet_field_trace(

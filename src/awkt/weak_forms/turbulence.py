@@ -855,10 +855,12 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         self, ctx: ElementEvalContext, compute_jacobian: bool
     ) -> Tuple[Optional[NDArray[np.float64]], NDArray[np.float64]]:
         """Assemble `(v, p)` blocks + turbulence couplings into ``(v, p, *turb_fields)`` arrays."""
+        N_p = ctx.field_N.get(self.pres_field, ctx.N)
+        n_p = N_p.shape[1]
         if not compute_jacobian:
             Re_vp = super().compute_element_residual(ctx)
             E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
-            n_vp = N * (d + 1)
+            n_vp = N * d + n_p
             n_t = len(self.turb_fields) * N
             Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
             Re[:, :n_vp] = Re_vp
@@ -867,7 +869,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         Ke_vp, Re_vp = super().compute_element_system(ctx)
         E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
         n_v = N * d
-        n_vp = n_v + N
+        n_vp = n_v + n_p
         n_t = len(self.turb_fields) * N
         Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
         Ke = np.zeros((E, n_vp + n_t, n_vp + n_t), dtype=np.float64)
@@ -929,12 +931,14 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
                     W_supg_r = np.einsum("eq,eqa,eqic,eq->eaic", tau_supg_r, v_dot_gN, two_eps_gN, ctx.jxw)
                     U_supg_r = np.einsum("eaic,ecr->eair", W_supg_r, self._last_mu_proj_op)
             if self.pspg_scale != 0.0:
-                gN_dot_rm = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m)
+                grad_N_p = ctx.field_grad_N.get(self.pres_field, ctx.grad_N)
+                assert grad_N_p is not None
+                gN_dot_rm = np.einsum("eqai,eqi->eqa", grad_N_p, r_m)
                 if lap_plus_gdv is not None:
-                    gN_dot_lpg = np.einsum("eqai,eqi->eqa", ctx.grad_N, lap_plus_gdv)
+                    gN_dot_lpg = np.einsum("eqai,eqi->eqa", grad_N_p, lap_plus_gdv)
                 if self._last_mu_proj_op is not None:
                     two_eps_gN_p = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
-                    gN_two_eps_gN = np.einsum("eqai,eqic->eqac", ctx.grad_N, two_eps_gN_p)
+                    gN_two_eps_gN = np.einsum("eqai,eqic->eqac", grad_N_p, two_eps_gN_p)
                     W_pspg_r = np.einsum("eq,eq,eqac,eq->eac", tau_pspg_r, inv_rho, gN_two_eps_gN, ctx.jxw)
                     U_pspg_r = np.einsum("eac,ecr->ear", W_pspg_r, self._last_mu_proj_op)
 
@@ -989,7 +993,8 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         """Compute fluid inertial mass matrix padded to ``(v, p, *turb_fields)`` DOF width."""
         M_vp = super().compute_element_mass(ctx)
         E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
-        n_vp = N * (d + 1)
+        N_p = ctx.field_N.get(self.pres_field, ctx.N)
+        n_vp = N * d + N_p.shape[1]
         n_t = len(self.turb_fields) * N
         Me = np.zeros((E, n_vp + n_t, n_vp + n_t), dtype=np.float64)
         Me[:, :n_vp, :n_vp] = M_vp

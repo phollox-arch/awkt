@@ -53,13 +53,24 @@ class Field:
     tensor_shape: Optional[Tuple[int, ...]] = None
     symmetric: bool = False
     manifold_dim: Optional[int] = None
+    order: Optional[int] = None
 
     def __post_init__(self) -> None:
-        """Validate component count, location, tensor metadata, and domain tags."""
+        """Validate component count, location, tensor metadata, order, and domain tags."""
         if self.location not in ("nodal", "element", "edge"):
             raise ValueError(
                 f"Field '{self.name}' location must be 'nodal', 'element', or 'edge', got '{self.location}'."
             )
+        if self.order is not None:
+            if self.location != "nodal":
+                raise ValueError(
+                    f"Field '{self.name}' with explicit order={self.order} must have location='nodal'."
+                )
+            if self.order not in (1,):
+                raise ValueError(
+                    f"Field '{self.name}' order must be None (match mesh) or 1 (linear sub-basis for "
+                    f"mixed-order Taylor-Hood elements), got {self.order}."
+                )
         if self.tensor_shape is not None:
             tshape = tuple(int(s) for s in self.tensor_shape)
             if any(s < 1 for s in tshape):

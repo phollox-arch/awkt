@@ -31,6 +31,17 @@ _CELL_EDGES: Dict[str, Tuple[Tuple[int, int], ...]] = {
     "tet4": ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)),
 }
 
+# Mapping from quadratic cell types to their corner-vertex linear sub-element (for Taylor-Hood)
+LINEAR_SUB_CELL: Dict[str, Tuple[str, int]] = {
+    "line3": ("line2", 2),
+    "tri6": ("tri3", 3),
+    "quad8": ("quad4", 4),
+    "quad9": ("quad4", 4),
+    "tet10": ("tet4", 4),
+    "hex20": ("hex8", 8),
+    "hex27": ("hex8", 8),
+}
+
 
 class DOFManager:
     """Maps nodal and element-wise field components across domains to global DOF indices.
@@ -70,7 +81,26 @@ class DOFManager:
             target_blocks = geometry.get_blocks_by_dim(target_dim)
 
             if fld.location == "nodal":
-                if fld.domains is None:
+                if fld.order == 1:
+                    if fld.domains is None:
+                        matches_n = [
+                            (blk_idx, np.arange(blk.n_elements, dtype=np.int64))
+                            for blk_idx, blk in target_blocks
+                        ]
+                    else:
+                        matches_n = geometry.get_element_indices(fld.domains, ref_dim=target_dim)
+                    chunks = []
+                    for blk_idx, elem_ids in matches_n:
+                        if elem_ids.size == 0:
+                            continue
+                        blk = geometry.blocks[blk_idx]
+                        sub_info = LINEAR_SUB_CELL.get(blk.cell_type)
+                        if sub_info is not None:
+                            chunks.append(blk.connectivity[elem_ids, : sub_info[1]].ravel())
+                        else:
+                            chunks.append(blk.connectivity[elem_ids].ravel())
+                    active_nodes = np.unique(np.concatenate(chunks)) if chunks else np.empty(0, dtype=np.int64)
+                elif fld.domains is None:
                     chunks = [
                         blk.connectivity.ravel()
                         for _idx, blk in target_blocks
@@ -187,13 +217,18 @@ class DOFManager:
         """Return global DOF indices of shape ``(n_elem, n_local_dofs)`` for one field."""
         fld = self.fields[field_name]
         if fld.location == "nodal":
+            conn_use = connectivity
+            if fld.order == 1 and blk_idx is not None:
+                sub_info = LINEAR_SUB_CELL.get(self.geometry.blocks[blk_idx].cell_type)
+                if sub_info is not None:
+                    conn_use = connectivity[:, : sub_info[1]]
             table = self.node_dofs[field_name]
-            edofs = table[connectivity]  # (n_elem, n_nodes, n_comp)
+            edofs = table[conn_use]  # (n_elem, n_field_nodes, n_comp)
             if np.any(edofs < 0):
                 raise ValueError(
                     f"Element batch references nodes where field '{field_name}' is inactive."
                 )
-            return edofs.reshape(connectivity.shape[0], -1)
+            return edofs.reshape(conn_use.shape[0], -1)
 
         if fld.location == "edge":
             if blk_idx is not None and blk_idx in self.edge_dofs[field_name]:
@@ -322,6 +357,25 @@ class DOFManager:
             out = np.full((self.geometry.n_nodes, fld.n_components), fill_inactive, dtype=out_dtype)
             mask = table >= 0
             out[mask] = global_vec[table[mask]]
+            if fld.order == 1:
+                # Linearly interpolate corner-vertex DOFs to mid-edge/face/interior nodes for export
+                from awkt.mesh.reference_elements import get_reference_element
+
+                target_dim = self.geometry.topological_dim if fld.manifold_dim is None else int(fld.manifold_dim)
+                for _blk_idx, blk in self.geometry.get_blocks_by_dim(target_dim):
+                    sub_info = LINEAR_SUB_CELL.get(blk.cell_type)
+                    if sub_info is None:
+                        continue
+                    lin_type, n_corner = sub_info
+                    ref_q = get_reference_element(blk.cell_type)
+                    ref_l = get_reference_element(lin_type)
+                    interp = ref_l.shape_functions(ref_q.reference_nodes()[n_corner:])  # (N_mid, n_corner)
+                    corner_vals = out[blk.connectivity[:, :n_corner]]  # (E, n_corner, C)
+                    mid_vals = np.einsum("ma,eac->emc", interp, corner_vals)
+                    mid_nodes = blk.connectivity[:, n_corner:]
+                    mid_inactive = table[mid_nodes, 0] < 0
+                    if np.any(mid_inactive):
+                        out[mid_nodes[mid_inactive]] = mid_vals[mid_inactive]
             if fld.n_components == 1:
                 return out[:, 0]
             return out

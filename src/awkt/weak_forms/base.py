@@ -78,6 +78,8 @@ class ElementEvalContext:
     hess_N: Optional[NDArray[np.float64]] = None
     field_hessians: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
     active_fields: Optional[Tuple[str, ...]] = None
+    field_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    field_grad_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
 
 
 @dataclass

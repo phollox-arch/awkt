@@ -222,8 +222,11 @@ class IncompressibleEulerForm(WeakForm):
             raise ValueError(f"{type(self).__name__} requires volume gradients grad_N.")
 
         E, _Q, N, d = ctx.n_elem, ctx.n_qp, ctx.n_nodes, ctx.spatial_dim
+        N_p = ctx.field_N.get(self.pres_field, ctx.N)
+        grad_N_p = ctx.field_grad_N.get(self.pres_field, ctx.grad_N)
+        assert grad_N_p is not None
         n_v = N * d
-        n_p = N
+        n_p = N_p.shape[1]
         n_edof = n_v + n_p
 
         v = ctx.field_values[self.vel_field]  # (E, Q, d)
@@ -299,14 +302,14 @@ class IncompressibleEulerForm(WeakForm):
         if mu is not None and two_eps is not None:
             Re_v += np.einsum("eq,eqij,eqaj,eq->eai", mu, two_eps, ctx.grad_N, ctx.jxw)
 
-        Re_p = np.einsum("qa,eq,eq->ea", ctx.N, div_v, ctx.jxw)
+        Re_p = np.einsum("qa,eq,eq->ea", N_p, div_v, ctx.jxw)
         if self.pressure_penalty != 0.0:
-            Re_p += self.pressure_penalty * np.einsum("qa,eq,eq->ea", ctx.N, p, ctx.jxw)
+            Re_p += self.pressure_penalty * np.einsum("qa,eq,eq->ea", N_p, p, ctx.jxw)
 
         K_vv = np.zeros((E, N, d, N, d), dtype=np.float64) if compute_jacobian else None
-        K_vp = np.zeros((E, N, d, N), dtype=np.float64) if compute_jacobian else None
-        K_pv = np.zeros((E, N, N, d), dtype=np.float64) if compute_jacobian else None
-        K_pp = np.zeros((E, N, N), dtype=np.float64) if compute_jacobian else None
+        K_vp = np.zeros((E, N, d, n_p), dtype=np.float64) if compute_jacobian else None
+        K_pv = np.zeros((E, n_p, N, d), dtype=np.float64) if compute_jacobian else None
+        K_pp = np.zeros((E, n_p, n_p), dtype=np.float64) if compute_jacobian else None
 
         v_dot_gN = np.einsum("eqk,eqbk->eqb", v_conv, ctx.grad_N)
         if compute_jacobian:
@@ -325,10 +328,10 @@ class IncompressibleEulerForm(WeakForm):
                 if dmu_over_gdot is not None and eps_visc is not None:
                     e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
                     K_vv += np.einsum("eq,eqai,eqbk,eq->eaibk", 4.0 * dmu_over_gdot, e_gN, e_gN, ctx.jxw)
-            K_vp -= np.einsum("eqai,qb,eq->eaib", ctx.grad_N, ctx.N, ctx.jxw)
-            K_pv += np.einsum("qa,eqbj,eq->eabj", ctx.N, ctx.grad_N, ctx.jxw)
+            K_vp -= np.einsum("eqai,qb,eq->eaib", ctx.grad_N, N_p, ctx.jxw)
+            K_pv += np.einsum("qa,eqbj,eq->eabj", N_p, ctx.grad_N, ctx.jxw)
             if self.pressure_penalty != 0.0:
-                K_pp += self.pressure_penalty * np.einsum("qa,qb,eq->eab", ctx.N, ctx.N, ctx.jxw)
+                K_pp += self.pressure_penalty * np.einsum("qa,qb,eq->eab", N_p, N_p, ctx.jxw)
 
         if self.stabilization:
             tau_supg, dtau_supg, tau_pspg, dtau_pspg, tau_lsic, dtau_lsic = self._stabilization_params(
@@ -408,29 +411,29 @@ class IncompressibleEulerForm(WeakForm):
                             W_supg = np.einsum("eq,eqa,eqic,eq->eaic", tau_supg, v_dot_gN, two_eps_gN, ctx.jxw)
                             U_supg = np.einsum("eaic,ecr->eair", W_supg, mu_proj_op)
                             K_vv -= np.einsum("eair,er,erbk->eaibk", U_supg, 2.0 * dmu_over_gdot, e_gN)
-                    K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, ctx.grad_N, ctx.jxw)
+                    K_vp += np.einsum("eq,eqa,eqbi,eq->eaib", tau_supg, v_dot_gN, grad_N_p, ctx.jxw)
 
             if self.pspg_scale != 0.0:
                 inv_rho = 1.0 / rho
-                gN_dot_rm = np.einsum("eqai,eqi->eqa", ctx.grad_N, r_m)
+                gN_dot_rm = np.einsum("eqai,eqi->eqa", grad_N_p, r_m)
                 Re_p += np.einsum("eq,eq,eqa,eq->ea", tau_pspg, inv_rho, gN_dot_rm, ctx.jxw)
                 if compute_jacobian:
                     assert K_pv is not None and K_pp is not None
                     K_pv += np.einsum(
                         "eqj,eq,qb,eqa,eq->eabj", dtau_pspg, inv_rho, ctx.N, gN_dot_rm, ctx.jxw
                     )
-                    K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, ctx.grad_N, v_dot_gN, ctx.jxw)
-                    gN_gradv = np.einsum("eqai,eqij->eqaj", ctx.grad_N, grad_v)
+                    K_pv += np.einsum("eq,eqaj,eqb,eq->eabj", tau_pspg, grad_N_p, v_dot_gN, ctx.jxw)
+                    gN_gradv = np.einsum("eqai,eqij->eqaj", grad_N_p, grad_v)
                     K_pv += np.einsum("eq,eqaj,qb,eq->eabj", tau_pspg, gN_gradv, ctx.N, ctx.jxw)
                     if W_omega is not None:
-                        K_pv += np.einsum("eq,eqai,eqij,qb,eq->eabj", tau_pspg, ctx.grad_N, W_omega, ctx.N, ctx.jxw)
+                        K_pv += np.einsum("eq,eqai,eqij,qb,eq->eabj", tau_pspg, grad_N_p, W_omega, ctx.N, ctx.jxw)
                     if mu is not None and lap_N is not None and ctx.hess_N is not None:
                         K_pv -= np.einsum(
                             "eq,eq,eq,eqaj,eqb,eq->eabj",
                             tau_pspg,
                             inv_rho,
                             mu,
-                            ctx.grad_N,
+                            grad_N_p,
                             lap_N,
                             ctx.jxw,
                         )
@@ -439,7 +442,7 @@ class IncompressibleEulerForm(WeakForm):
                             tau_pspg,
                             inv_rho,
                             mu,
-                            ctx.grad_N,
+                            grad_N_p,
                             ctx.hess_N,
                             ctx.jxw,
                         )
@@ -449,7 +452,7 @@ class IncompressibleEulerForm(WeakForm):
                             "eq,eq,eqak,eqb,eq->eabk",
                             tau_pspg,
                             inv_rho,
-                            ctx.grad_N,
+                            grad_N_p,
                             gN_dot_gmu_p,
                             ctx.jxw,
                         )
@@ -457,7 +460,7 @@ class IncompressibleEulerForm(WeakForm):
                             "eq,eq,eqai,eqbi,eqk,eq->eabk",
                             tau_pspg,
                             inv_rho,
-                            ctx.grad_N,
+                            grad_N_p,
                             ctx.grad_N,
                             grad_mu,
                             ctx.jxw,
@@ -471,7 +474,7 @@ class IncompressibleEulerForm(WeakForm):
                         e_gN = np.einsum("eqij,eqaj->eqai", eps_visc, ctx.grad_N)
                         K_pv += np.einsum("eq,eq,eqa,eqbk,eq->eabk", dtau_pspg_dg, inv_rho, gN_dot_rm, e_gN, ctx.jxw)
                         if lap_plus_gdv is not None:
-                            gN_dot_lpg = np.einsum("eqai,eqi->eqa", ctx.grad_N, lap_plus_gdv)
+                            gN_dot_lpg = np.einsum("eqai,eqi->eqa", grad_N_p, lap_plus_gdv)
                             K_pv -= np.einsum(
                                 "eq,eq,eq,eqa,eqbk,eq->eabk",
                                 tau_pspg,
@@ -483,16 +486,16 @@ class IncompressibleEulerForm(WeakForm):
                             )
                         if mu_proj_op is not None and two_eps is not None:
                             two_eps_gN_p = np.einsum("eqij,eqcj->eqic", two_eps, ctx.grad_N)
-                            gN_two_eps_gN = np.einsum("eqai,eqic->eqac", ctx.grad_N, two_eps_gN_p)
+                            gN_two_eps_gN = np.einsum("eqai,eqic->eqac", grad_N_p, two_eps_gN_p)
                             W_pspg = np.einsum("eq,eq,eqac,eq->eac", tau_pspg, inv_rho, gN_two_eps_gN, ctx.jxw)
                             U_pspg = np.einsum("eac,ecr->ear", W_pspg, mu_proj_op)
                             K_pv -= np.einsum("ear,er,erbk->eabk", U_pspg, 2.0 * dmu_over_gdot, e_gN)
                     if inv_dt > 0.0:
                         K_pv += inv_dt * np.einsum(
-                            "eq,eqaj,qb,eq->eabj", tau_pspg, ctx.grad_N, ctx.N, ctx.jxw
+                            "eq,eqaj,qb,eq->eabj", tau_pspg, grad_N_p, ctx.N, ctx.jxw
                         )
                     K_pp += np.einsum(
-                        "eq,eq,eqai,eqbi,eq->eab", tau_pspg, inv_rho, ctx.grad_N, ctx.grad_N, ctx.jxw
+                        "eq,eq,eqai,eqbi,eq->eab", tau_pspg, inv_rho, grad_N_p, grad_N_p, ctx.jxw
                     )
 
             if self.lsic_scale != 0.0:
@@ -552,8 +555,9 @@ class IncompressibleEulerForm(WeakForm):
             default=1.0,
         )
         E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
+        N_p = ctx.field_N.get(self.pres_field, ctx.N)
         n_v = N * d
-        n_edof = n_v + N
+        n_edof = n_v + N_p.shape[1]
         M = np.zeros((E, n_edof, n_edof), dtype=np.float64)
         m_scalar = np.einsum("qa,qb,eq,eq->eab", ctx.N, ctx.N, rho, ctx.jxw)
         for i in range(d):
