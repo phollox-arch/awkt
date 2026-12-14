@@ -75,7 +75,6 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 
 ## Roadmap: features still to be included
 
-- **Log-transformed `ln(ω)` (or stabilized `ω`) `k–ω SST` formulation**: Mitigate localized `Cp`/`ω` stiffness spikes in `KOmegaSSTForm` on coarse 3D high-Reynolds meshes.
 - Vortex and eddy visualization: Q-criteria, lambda2, Delta criterion.
 - Finite-time Lyapunov exponents (FTLE) computation.
 - **Adaptive time-stepping & temporal error control** (`TransientSolver` adaptive `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations)

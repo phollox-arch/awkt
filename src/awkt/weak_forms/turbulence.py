@@ -706,6 +706,13 @@ def _sa_eddy_viscosity(
     return mu_t, dmu_dnt
 
 
+def _decode_omega(w_raw: NDArray[np.float64], log_omega: bool) -> NDArray[np.float64]:
+    """Decode physical specific dissipation rate ``omega`` from raw DOF (``omega`` or ``ln(omega)``)."""
+    if not log_omega:
+        return w_raw
+    return np.exp(np.clip(w_raw, -15.0, 25.0))
+
+
 def _sst_eddy_viscosity_and_blend(
     k_val: NDArray[np.float64],
     omega_val: NDArray[np.float64],
@@ -763,6 +770,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         quadrature_order: Optional[int] = None,
         name: str = "rans_navier_stokes",
         variable_viscosity_stabilization: bool = True,
+        log_omega: bool = False,
     ) -> None:
         """Initialize coupled RANS incompressible Navier-Stokes weak form."""
         tm = turb_model.lower()
@@ -790,6 +798,7 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         self.k_field = k_field
         self.omega_field = omega_field
         self.wall_distance = wall_distance
+        self.log_omega = bool(log_omega)
         self.rho = float(rho) if rho is not None else None
         self.requires_material = self.rho is None or self.mu is None
         self.turb_fields: Tuple[str, ...] = (
@@ -812,9 +821,10 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
             mu_t, _ = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
         else:
             d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
+            w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
             mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(
                 ctx.field_values[self.k_field],
-                ctx.field_values[self.omega_field],
+                w_phys,
                 ctx.field_gradients[self.vel_field],
                 d_w,
                 rho,
@@ -833,9 +843,9 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
 
         d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
         k_val = ctx.field_values[self.k_field]
-        w_val = ctx.field_values[self.omega_field]
+        w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
         mu_t, _k_pos, w_pos, f2 = _sst_eddy_viscosity_and_blend(
-            k_val, w_val, grad_v, d_w, rho, mu_mol
+            k_val, w_phys, grad_v, d_w, rho, mu_mol
         )
         eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
         s_reg = 1e-8
@@ -890,14 +900,19 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         else:
             d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
             k_val = ctx.field_values[self.k_field]
-            w_val = ctx.field_values[self.omega_field]
-            mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(k_val, w_val, grad_v, d_w, rho, mu_mol)
+            w_raw = ctx.field_values[self.omega_field]
+            w_phys = _decode_omega(w_raw, self.log_omega)
+            mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(k_val, w_phys, grad_v, d_w, rho, mu_mol)
             eps_k = 1e-7 * max(float(np.max(np.abs(k_val))), 1e-4)
-            eps_w = 1e-7 * max(float(np.max(np.abs(w_val))), 1.0)
-            mu_kp = _sst_eddy_viscosity_and_blend(k_val + eps_k, w_val, grad_v, d_w, rho, mu_mol)[0]
-            mu_km = _sst_eddy_viscosity_and_blend(k_val - eps_k, w_val, grad_v, d_w, rho, mu_mol)[0]
-            mu_wp = _sst_eddy_viscosity_and_blend(k_val, w_val + eps_w, grad_v, d_w, rho, mu_mol)[0]
-            mu_wm = _sst_eddy_viscosity_and_blend(k_val, w_val - eps_w, grad_v, d_w, rho, mu_mol)[0]
+            eps_w = 1e-7 * max(float(np.max(np.abs(w_raw))), 1.0)
+            mu_kp = _sst_eddy_viscosity_and_blend(k_val + eps_k, w_phys, grad_v, d_w, rho, mu_mol)[0]
+            mu_km = _sst_eddy_viscosity_and_blend(k_val - eps_k, w_phys, grad_v, d_w, rho, mu_mol)[0]
+            mu_wp = _sst_eddy_viscosity_and_blend(
+                k_val, _decode_omega(w_raw + eps_w, self.log_omega), grad_v, d_w, rho, mu_mol
+            )[0]
+            mu_wm = _sst_eddy_viscosity_and_blend(
+                k_val, _decode_omega(w_raw - eps_w, self.log_omega), grad_v, d_w, rho, mu_mol
+            )[0]
             dmu_list = [(mu_kp - mu_km) / (2.0 * eps_k), (mu_wp - mu_wm) / (2.0 * eps_w)]
 
         two_eps = grad_v + np.swapaxes(grad_v, -1, -2)
@@ -1243,8 +1258,15 @@ class KOmegaSSTForm(WeakForm):
         supg_scale: float = 1.0,
         quadrature_order: Optional[int] = None,
         name: str = "k_omega_sst",
+        log_omega: bool = False,
     ) -> None:
-        """Initialize Menter SST k-omega transport weak form."""
+        """Initialize Menter SST k-omega transport weak form.
+
+        Args:
+            log_omega: When ``True``, ``omega_field`` stores ``tilde_omega = ln(omega)``
+                so ``omega = exp(tilde_omega) > 0`` identically without positivity clipping,
+                and the transformed log-omega transport equation is assembled.
+        """
         super().__init__(
             name=name,
             fields=(vel_field, k_field, omega_field),
@@ -1264,6 +1286,7 @@ class KOmegaSSTForm(WeakForm):
         self.omega_min = float(omega_min)
         self.supg = bool(supg)
         self.supg_scale = float(supg_scale)
+        self.log_omega = bool(log_omega)
 
     def _sst_residual_blocks(
         self,
@@ -1278,16 +1301,19 @@ class KOmegaSSTForm(WeakForm):
         rho: NDArray[np.float64],
         mu_mol: NDArray[np.float64],
     ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Evaluate ``(Re_k, Re_w)`` of shapes ``(E, N)`` for Menter SST 2003."""
+        """Evaluate ``(Re_k, Re_w)`` of shapes ``(E, N)`` for Menter SST 2003 (raw or log-omega)."""
         nu_mol = mu_mol / np.maximum(rho, 1e-16)
+        w_phys = _decode_omega(w_val, self.log_omega)
         mu_t, k_pos, w_pos, _f2 = _sst_eddy_viscosity_and_blend(
-            k_val, w_val, grad_v, d_w, rho, mu_mol, k_reg=self.k_reg, omega_min=self.omega_min
+            k_val, w_phys, grad_v, d_w, rho, mu_mol, k_reg=self.k_reg, omega_min=self.omega_min
         )
         beta_star = 0.09
         sig_w2 = 0.856
 
-        gk_gw = np.sum(grad_k * grad_w, axis=-1)
-        cd_kw = np.maximum(2.0 * rho * sig_w2 * gk_gw / w_pos, 1e-10)
+        gk_gw_dof = np.sum(grad_k * grad_w, axis=-1)
+        # In log_omega mode: grad(omega) / omega = grad(ln omega), so w cancels cleanly
+        gk_gw_over_w = gk_gw_dof if self.log_omega else (gk_gw_dof / w_pos)
+        cd_kw = np.maximum(2.0 * rho * sig_w2 * gk_gw_over_w, 1e-10)
         arg1 = np.minimum(
             np.maximum(np.sqrt(k_pos) / (beta_star * w_pos * d_w), 500.0 * nu_mol / (d_w * d_w * w_pos)),
             4.0 * rho * sig_w2 * k_pos / (cd_kw * d_w * d_w),
@@ -1310,12 +1336,18 @@ class KOmegaSSTForm(WeakForm):
         # Algebraically cancel mu_t in omega production to avoid 0/0 spikes near k=0 walls
         nu_t = np.maximum(mu_t / np.maximum(rho, 1e-16), 1e-16)
         prod_w = gamma * rho * np.minimum(s_sq, pk_cap / (rho * nu_t))
-        cross_w = 2.0 * (1.0 - f1) * rho * sig_w2 * gk_gw / w_pos
 
         adv_k = rho * np.einsum("eqd,eqd->eq", v, grad_k)
         adv_w = rho * np.einsum("eqd,eqd->eq", v, grad_w)
         r_k_spatial = adv_k - p_k + beta_star * rho * w_pos * k_pos
-        r_w_spatial = adv_w - prod_w + beta * rho * w_pos * w_pos - cross_w
+        if self.log_omega:
+            # Transformed equation for tilde_w = ln(omega) (divided by omega = exp(tilde_w))
+            grad_w_sq = np.sum(grad_w * grad_w, axis=-1)
+            cross_w_log = 2.0 * (1.0 - f1) * rho * sig_w2 * gk_gw_dof / w_pos
+            r_w_spatial = adv_w - diff_w * grad_w_sq - (prod_w / w_pos) + beta * rho * w_pos - cross_w_log
+        else:
+            cross_w = 2.0 * (1.0 - f1) * rho * sig_w2 * gk_gw_over_w
+            r_w_spatial = adv_w - prod_w + beta * rho * w_pos * w_pos - cross_w
 
         # Galerkin residuals exclude M*(u - u_prev)/dt because TransientSolver adds it via assemble_mass()
         Re_k = np.einsum("qa,eq,eq->ea", ctx.N, r_k_spatial, ctx.jxw) + np.einsum(
@@ -1477,6 +1509,7 @@ def evaluate_turbulence_eddy_viscosity(
     nu_tilde_field: str = "nu_tilde",
     k_field: str = "k",
     omega_field: str = "omega",
+    log_omega: bool = False,
 ) -> Dict[str, NDArray[np.float64]]:
     """Evaluate nodal turbulent eddy viscosity ``mu_t`` and ``mu_t / mu`` ratio for ParaView export."""
     rho_arr = np.full((1, geometry.n_nodes), float(rho), dtype=np.float64)
@@ -1490,7 +1523,8 @@ def evaluate_turbulence_eddy_viscosity(
 
     if tm == "k_omega_sst":
         k_val = _smooth_pos(dof_manager.extract_field(solution, k_field), eps=1e-12)
-        w_val = _smooth_max(dof_manager.extract_field(solution, omega_field), 1e-3, eps=1e-4)
+        w_raw = dof_manager.extract_field(solution, omega_field)
+        w_val = _decode_omega(w_raw, log_omega) if log_omega else _smooth_max(w_raw, 1e-3, eps=1e-4)
         if wall_distance is not None and vel_field in dof_manager.fields:
             from awkt.assembly.numba_kernels import compute_volume_kinematics_numba
             from awkt.mesh.quadrature import get_quadrature

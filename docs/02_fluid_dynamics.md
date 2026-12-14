@@ -145,7 +145,9 @@ Implements the **Shear-Stress Transport (SST)** model ([*Menter, 1994*](./refere
   - **Production `P_ω`**: `γ ρ min(S², P_k,cap / (ρ ν_t))` — `μ_t` is cancelled algebraically against `1 / ν_t` so `ω`-production approaches clean `γ ρ S²` without `0/0` spikes near `k = 0` walls.
   - **Destruction**: `β ρ ω²`.
   - **Blended cross-diffusion `CD_kω`**: `2 (1 - F₁) ρ σ_ω2 (∇k · ∇ω) / ω`, smoothly switching between near-wall `k–ω` (`F₁ = 1`: `σ_k1=0.85, σ_ω1=0.50, β₁=0.075, γ₁=5/9`) and free-stream `k–ε` (`F₁ = 0`: `σ_k2=1.0, σ_ω2=0.856, β₂=0.0828, γ₂=0.44`).
-- **Options & Usage Notes**: `k_reg`, `omega_min`, `supg=True`, `wall_distance`. On no-slip walls, set `k = 0` (or `1e-8`) and use Menter's smooth wall relation `ω_wall = 60 ν / (β₁ d₁²)` (or `6 ν / (β₁ d₁²)` on coarser `Q1` FEM boundary layers to avoid linear-interpolation undershoot).
+- **Logarithmic `ω` formulation (`log_omega=True`)**: Optionally solves for `ω_tilde = ln(ω)` instead of raw `ω` (pass `log_omega=True` consistently to `KOmegaSSTForm`, `RANSNavierStokesForm`, and `evaluate_turbulence_eddy_viscosity`, and supply `ln(ω)` values in `DirichletBC` and `u0`). Transforming the PDE via `ω = exp(ω_tilde)` guarantees positivity `ω > 0` by construction and converts the `1/y²` near-wall singularity into a smooth `-2 ln(y)` profile:
+  `ρ ∂ω_tilde/∂t + ρ v · ∇ω_tilde - ∇·(D_ω ∇ω_tilde) - D_ω |∇ω_tilde|² = P_ω / ω - β ρ ω + 2 (1 - F₁) ρ σ_ω2 (∇k · ∇ω_tilde) / ω`.
+- **Options & Usage Notes**: `k_reg`, `omega_min`, `log_omega=False`, `supg=True`, `wall_distance`. On no-slip walls, set `k = 0` (or `1e-8`) and use Menter's smooth wall relation `ω_wall = 60 ν / (β₁ d₁²)` (or `6 ν / (β₁ d₁²)` on coarser `Q1` FEM boundary layers to avoid linear-interpolation undershoot).
 
 ### Segregated Solver & Postprocessing (`SegregatedCoupledSolver`, `evaluate_turbulence_eddy_viscosity`)
 

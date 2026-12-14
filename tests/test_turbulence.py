@@ -333,3 +333,92 @@ def test_wall_offset_and_segregated_active_field_column_skipping() -> None:
         atol=1e-14,
     )
     assert np.max(np.abs(J_sa[kw_dofs][:, vs_dofs].toarray())) == 0.0
+
+
+def test_k_omega_sst_log_omega_fd_jacobian_and_channel_solve() -> None:
+    """Verify log_omega=True (ln(omega)) SST has exact FD Jacobian and solves turbulent channel."""
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    wall_fn = make_wall_distance_callable(geom, wall_boundaries=("bottom", "top"), wall_offset=0.05)
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.0, mu=1e-3, wall_distance=wall_fn)
+
+    wf_flow = RANSNavierStokesForm("v", "p", turb_model="k_omega_sst", domains=("domain",), log_omega=True)
+    wf_sst = KOmegaSSTForm("v", "k", "omega", domains=("domain",), log_omega=True)
+    mdb.assign("domain", wf_flow, "fluid")
+    mdb.assign("domain", wf_sst, "fluid")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1), Field("k", 1), Field("omega", 1)])
+    asm = Assembler(geom, dm, mdb, [wf_flow, wf_sst])
+
+    rng = np.random.default_rng(77)
+    u = np.zeros(dm.n_dofs)
+    u[dm.field_slices["v"]] = 0.5 + 0.2 * rng.standard_normal(2 * geom.n_nodes)
+    u[dm.field_slices["p"]] = 0.1 * rng.standard_normal(geom.n_nodes)
+    u[dm.field_slices["k"]] = 0.05 + 0.02 * rng.random(geom.n_nodes)
+    u[dm.field_slices["omega"]] = 1.5 + 1.0 * rng.random(geom.n_nodes)  # ln(omega) in [1.5, 2.5]
+
+    J = asm.assemble_jacobian(u=u).toarray()
+    eps = 1e-6
+    J_fd = np.zeros_like(J)
+    for j in range(dm.n_dofs):
+        du = np.zeros(dm.n_dofs)
+        du[j] = eps
+        J_fd[:, j] = (asm.assemble_residual(u=u + du) - asm.assemble_residual(u=u - du)) / (2.0 * eps)
+    rel = float(np.linalg.norm(J - J_fd) / np.linalg.norm(J_fd))
+    assert rel < 1e-6, f"log_omega SST FD Jacobian rel_err={rel:.3e}"
+
+    # Turbulent channel solve with log_omega=True
+    geom_c = make_unit_square_mesh(8, 6, cell_type="quad4")
+    geom_c.coords[:, 0] *= 4.0
+    wf_fc = RANSNavierStokesForm("v", "p", turb_model="k_omega_sst", domains=("domain",), log_omega=True)
+    wf_sc = KOmegaSSTForm("v", "k", "omega", domains=("domain",), log_omega=True)
+    mdb_c = MaterialDB()
+    mdb_c.define_material(
+        "fluid",
+        rho=1.0,
+        mu=1e-4,
+        wall_distance=make_wall_distance_callable(geom_c, ("bottom", "top"), wall_offset=0.02),
+    )
+    mdb_c.assign("domain", wf_fc, "fluid")
+    mdb_c.assign("domain", wf_sc, "fluid")
+    dm_c = DOFManager(geom_c, [Field("v", 2), Field("p", 1), Field("k", 1), Field("omega", 1)])
+    asm_c = Assembler(geom_c, dm_c, mdb_c, [wf_fc, wf_sc])
+
+    def v_inlet(c: np.ndarray, _t: float = 0.0) -> np.ndarray:
+        y = c[:, 1]
+        return np.column_stack((6.0 * y * (1.0 - y), np.zeros(len(c))))
+
+    k_in = 5e-3
+    lw_in = float(np.log(10.0))
+    lw_wall = float(np.log(200.0))
+    bcs = [
+        DirichletBC("v", boundaries=("left",), value=v_inlet),
+        DirichletBC("v", boundaries=("bottom", "top"), value=[0.0, 0.0]),
+        DirichletBC("p", boundaries=("right",), value=0.0),
+        DirichletBC("k", boundaries=("left",), value=k_in),
+        DirichletBC("k", boundaries=("bottom", "top"), value=0.0),
+        DirichletBC("omega", boundaries=("left",), value=lw_in),
+        DirichletBC("omega", boundaries=("bottom", "top"), value=lw_wall),
+    ]
+    u0 = np.zeros(dm_c.n_dofs)
+    dm_c.insert_field(u0, "v", v_inlet(geom_c.coords))
+    u0[dm_c.field_slices["k"]] = k_in
+    u0[dm_c.field_slices["omega"]] = lw_in
+
+    sol = SegregatedCoupledSolver(
+        asm_c,
+        field_groups=[("v", "p"), ("k", "omega")],
+        relaxations=[0.6, 0.6],
+        pseudo_dts=[0.5, 0.2],
+        field_bounds={"k": (0.0, None)},
+        max_iter=40,
+        rtol=1e-2,
+        atol=1e-6,
+        verbose=False,
+    ).solve(bcs=bcs, u0=u0)
+    sol = NewtonRaphsonSolver(asm_c, rtol=1e-8, atol=1e-9, max_iter=20, line_search=True, verbose=False).solve(
+        bcs=bcs, u0=sol
+    )
+    diag = evaluate_turbulence_eddy_viscosity(
+        "k_omega_sst", geom_c, dm_c, sol, rho=1.0, mu=1e-4, log_omega=True
+    )
+    assert diag["viscosity_ratio"].max() > 5.0

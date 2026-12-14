@@ -419,7 +419,7 @@ def solve_sst(
 
     dm = DOFManager(geom, [Field("v", 3), Field("p", 1), Field("k", 1), Field("omega", 1)])
     print(
-        f"\n=== Menter k-omega SST + Wall Law (DOFs: {dm.n_dofs:,}, "
+        f"\n=== Menter k-omega SST (log_omega=True) + Wall Law (DOFs: {dm.n_dofs:,}, "
         f"k_inf={k_inf:.2e}, omega_inf={omega_inf:.2f}, omega_wall={omega_wall:.2f}) ==="
     )
 
@@ -437,6 +437,7 @@ def solve_sst(
         mu=mu,
         stabilization=True,
         variable_viscosity_stabilization=True,
+        log_omega=True,
     )
     wf_wall = TurbulentWallLawBCForm(
         vel_field="v",
@@ -454,24 +455,29 @@ def solve_sst(
         domains=("fluid",),
         rho=rho,
         mu=mu,
+        log_omega=True,
     )
     mdb.assign("fluid", wf_mom, "air")
     mdb.assign("aircraft_wall", wf_wall, "air")
     mdb.assign("fluid", wf_sst, "air")
 
+    lw_inf = float(np.log(omega_inf))
+    lw_wall = float(np.log(omega_wall))
+    lw_bounds = (float(np.log(0.2 * omega_inf)), float(np.log(20.0 * omega_wall)))
     bcs = [
         DirichletBC("v", boundaries=("inlet", "farfield"), value=u_vec),
         DirichletBC("v", boundaries=("symmetry",), components=(1,), value=0.0),
         DirichletBC("p", boundaries=("outlet",), value=0.0),
         DirichletBC("k", boundaries=("inlet", "farfield"), value=k_inf),
-        DirichletBC("omega", boundaries=("inlet", "farfield"), value=omega_inf),
-        DirichletBC("omega", boundaries=("aircraft_wall",), value=omega_wall),
+        DirichletBC("omega", boundaries=("inlet", "farfield"), value=lw_inf),
+        DirichletBC("omega", boundaries=("aircraft_wall",), value=lw_wall),
     ]
 
-    # Warm-start (k, omega) smoothly from SA eddy viscosity so mu_t_SST matches mu_t_SA at iter 0
-    w_init = omega_inf + (omega_wall - omega_inf) * np.exp(-d_w_nodes / (4.0 * y_wall))
+    # Warm-start (k, ln(omega)) smoothly from SA eddy viscosity so mu_t_SST matches mu_t_SA at iter 0
+    w_init_phys = omega_inf + (omega_wall - omega_inf) * np.exp(-d_w_nodes / (4.0 * y_wall))
+    lw_init = np.log(w_init_phys)
     if mut_ratio_init is not None:
-        k_init = np.clip((mut_ratio_init * mu) * w_init / rho, k_inf, 0.05 * u_inf * u_inf)
+        k_init = np.clip((mut_ratio_init * mu) * w_init_phys / rho, k_inf, 0.05 * u_inf * u_inf)
     else:
         k_init = np.full(geom.n_nodes, k_inf, dtype=np.float64)
 
@@ -479,11 +485,11 @@ def solve_sst(
     dm.insert_field(u, "v", v_init.copy() if v_init is not None else np.broadcast_to(u_vec, (geom.n_nodes, 3)).copy())
     dm.insert_field(u, "p", p_init.copy() if p_init is not None else np.zeros(geom.n_nodes, dtype=np.float64))
     dm.insert_field(u, "k", k_init)
-    dm.insert_field(u, "omega", w_init)
+    dm.insert_field(u, "omega", lw_init)
 
     asm = Assembler(geom, dm, mdb, [wf_mom, wf_wall, wf_sst])
-    # Step 1: Equilibrate (k, omega) implicitly on the frozen SA velocity field (3 fast scalar sweeps)
-    print("  [SST] Pre-equilibrating (k, omega) on frozen velocity field...")
+    # Step 1: Equilibrate (k, ln(omega)) implicitly on the frozen SA velocity field
+    print("  [SST] Pre-equilibrating (k, ln(omega)) on frozen velocity field...")
     kw_warmup = SegregatedCoupledSolver(
         asm,
         field_groups=[("k", "omega")],
@@ -491,10 +497,10 @@ def solve_sst(
         max_iter=4,
         rtol=5e-2,
         atol=1e-7,
-        relaxations=(0.60,),
+        relaxations=(0.55,),
         pseudo_dts=(0.50,),
         inner_iters=(1,),
-        field_bounds={"k": (1e-8, 0.25 * u_inf * u_inf), "omega": (1e-2, 500.0 * omega_wall)},
+        field_bounds={"k": (1e-8, 0.10 * u_inf * u_inf), "omega": lw_bounds},
         verbose=True,
     )
     last_u = [u]
@@ -504,7 +510,7 @@ def solve_sst(
         u = last_u[0]
 
     # Step 2: Coupled segregated Newton over [("v", "p"), ("k", "omega")]
-    print("  [SST] Running coupled (v, p) <-> (k, omega) sweeps...")
+    print("  [SST] Running coupled (v, p) <-> (k, ln(omega)) sweeps...")
     solver = SegregatedCoupledSolver(
         asm,
         field_groups=[("v", "p"), ("k", "omega")],
@@ -512,10 +518,10 @@ def solve_sst(
         max_iter=max_iter,
         rtol=5e-2,
         atol=1e-7,
-        relaxations=(0.50, 0.55),
+        relaxations=(0.35, 0.45),
         pseudo_dts=(2.0, 0.50),
         inner_iters=(1, 1),
-        field_bounds={"k": (1e-8, 0.25 * u_inf * u_inf), "omega": (1e-2, 500.0 * omega_wall)},
+        field_bounds={"k": (1e-8, 0.10 * u_inf * u_inf), "omega": lw_bounds},
         verbose=True,
     )
     u = solver.solve(bcs=bcs, u0=u)
@@ -523,9 +529,9 @@ def solve_sst(
     v_sol = dm.extract_field(u, "v")
     p_sol = dm.extract_field(u, "p")
     k_sol = dm.extract_field(u, "k")
-    w_sol = dm.extract_field(u, "omega")
+    w_sol = np.exp(np.clip(dm.extract_field(u, "omega"), -15.0, 25.0))
     turb_post = evaluate_turbulence_eddy_viscosity(
-        "k_omega_sst", geom, dm, u, rho=rho, mu=mu, wall_distance=d_w_nodes
+        "k_omega_sst", geom, dm, u, rho=rho, mu=mu, wall_distance=d_w_nodes, log_omega=True
     )
     return v_sol, p_sol, k_sol, w_sol, turb_post["viscosity_ratio"]
 
