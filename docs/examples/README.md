@@ -10,6 +10,7 @@ Step-by-step problem guides covering all example scripts in [`examples/`](../../
 - [06 — Solid Mechanics Stress Analysis, Beams, Pipes & Shells](./06_solids_and_structures_examples.md)
 - [07 — Non-Newtonian Flows, Thermal Radiation, Magnetostatics & 3D Microwaves](./07_non_newtonian_radiation_em_microwaves.md)
 - [08 — Turbulence Modeling (3D WALE LES & High-Re RANS Backward-Facing Step)](./08_turbulence_examples.md)
+- [09 — 3D Idealized Airplane High-Reynolds RANS (SA & `k–ω SST`)](./09_airplane_rans_3d.md)
 
 ---
 

@@ -132,6 +132,10 @@ Menter, F. R., Kuntz, M., & Langtry, R. B. (2003). *Ten Years of Industrial Expe
 Driver, D. M., & Seegmiller, H. L. (1985). *Features of a reattaching turbulent shear layer in divergent channel flow*. AIAA Journal, 23(2), 163–171.
 - **DOI**: [10.2514/3.8890](https://doi.org/10.2514/3.8890)
 
+### Hunt, Wray, and Moin (1988)
+Hunt, J. C. R., Wray, A. A., & Moin, P. (1988). *Eddies, streams, and convergence zones in turbulent flows*. In *Proceedings of the 1988 Summer Program*, Center for Turbulence Research (CTR), NASA Ames Research Center / Stanford University, pp. 193–208.
+- **NASA NTRS Record**: [NTRS 19890015184](https://ntrs.nasa.gov/citations/19890015184)
+
 ---
 
 ## Thermodynamics, CoolProp & Thermal Radiation

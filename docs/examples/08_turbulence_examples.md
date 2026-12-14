@@ -55,5 +55,5 @@ python examples/turbulent_bfs_rans.py
 
 ---
 
-| [← Previous: 07 — Non-Newtonian, Radiation & EM](./07_non_newtonian_radiation_em_microwaves.md) | [↑ Examples Index](./README.md) | [↑ Toolbox Docs](../README.md) |
+| [← Previous: 07 — Non-Newtonian, Radiation & EM](./07_non_newtonian_radiation_em_microwaves.md) | [↑ Examples Index](./README.md) | [Next: 09 — 3D Airplane RANS →](./09_airplane_rans_3d.md) |
 | --- | --- | --- |
