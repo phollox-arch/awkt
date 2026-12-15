@@ -422,3 +422,69 @@ def test_k_omega_sst_log_omega_fd_jacobian_and_channel_solve() -> None:
         "k_omega_sst", geom_c, dm_c, sol, rho=1.0, mu=1e-4, log_omega=True
     )
     assert diag["viscosity_ratio"].max() > 5.0
+
+
+def test_turbulent_wall_law_moving_wall_velocity() -> None:
+    """Verify Galilean invariance and FD Jacobian for TurbulentWallLawBCForm with wall_velocity."""
+    geom = make_unit_square_mesh(3, 2, cell_type="quad4")
+    dm = DOFManager(geom, [Field("v", 2)])
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.2, mu=1e-4)
+
+    v_wall_const = np.array([2.5, 0.0], dtype=np.float64)
+    wf_stat = TurbulentWallLawBCForm(
+        "v", domains=("bottom",), y_wall=1e-3, rho=1.2, mu=1e-4, normal_penalty=25.0
+    )
+    wf_const = TurbulentWallLawBCForm(
+        "v",
+        domains=("bottom",),
+        y_wall=1e-3,
+        rho=1.2,
+        mu=1e-4,
+        normal_penalty=25.0,
+        wall_velocity=v_wall_const,
+    )
+    wf_call = TurbulentWallLawBCForm(
+        "v",
+        domains=("bottom",),
+        y_wall=1e-3,
+        rho=1.2,
+        mu=1e-4,
+        normal_penalty=25.0,
+        wall_velocity=lambda coords, _t=0.0: np.stack(
+            (np.full(coords.shape[:-1], 2.5), np.zeros(coords.shape[:-1])), axis=-1
+        ),
+    )
+
+    asm_stat = Assembler(geom, dm, mdb, [wf_stat])
+    asm_const = Assembler(geom, dm, mdb, [wf_const])
+    asm_call = Assembler(geom, dm, mdb, [wf_call])
+
+    # 1. Exact zero traction when v == v_wall everywhere
+    u_wall = np.zeros(dm.n_dofs)
+    dm.insert_field(u_wall, "v", np.broadcast_to(v_wall_const, (geom.n_nodes, 2)).copy())
+    np.testing.assert_allclose(asm_const.assemble_residual(u=u_wall), 0.0, atol=1e-13)
+    np.testing.assert_allclose(asm_call.assemble_residual(u=u_wall), 0.0, atol=1e-13)
+
+    # 2. Exact Galilean invariance: R(v_wall + dv, wall_velocity=v_wall) == R(dv, wall_velocity=None)
+    rng = np.random.default_rng(19)
+    dv = 0.6 * rng.standard_normal(dm.n_dofs)
+    R_stat = asm_stat.assemble_residual(u=dv)
+    R_const = asm_const.assemble_residual(u=u_wall + dv)
+    R_call = asm_call.assemble_residual(u=u_wall + dv)
+    np.testing.assert_allclose(R_const, R_stat, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(R_call, R_stat, rtol=1e-12, atol=1e-12)
+
+    # 3. Finite-difference Jacobian consistency with moving wall_velocity callable
+    u_eval = u_wall + dv
+    J = asm_call.assemble_jacobian(u=u_eval).toarray()
+    eps = 1e-6
+    J_fd = np.zeros_like(J)
+    for j in range(dm.n_dofs):
+        step = np.zeros(dm.n_dofs)
+        step[j] = eps
+        J_fd[:, j] = (
+            asm_call.assemble_residual(u=u_eval + step) - asm_call.assemble_residual(u=u_eval - step)
+        ) / (2.0 * eps)
+    rel = float(np.linalg.norm(J - J_fd) / np.linalg.norm(J_fd))
+    assert rel < 1e-6, f"Moving wall-law FD Jacobian rel_err={rel:.3e}"

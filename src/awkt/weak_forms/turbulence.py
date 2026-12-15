@@ -603,10 +603,17 @@ class TurbulentWallLawBCForm(WeakForm):
         kappa: float = 0.41,
         normal_penalty: float = 0.0,
         u_reg: float = 1e-8,
+        wall_velocity: Optional[Union[Sequence[float], Callable[..., NDArray[np.float64]]]] = None,
         name: str = "turbulent_wall_law_bc",
         quadrature_order: Optional[int] = None,
     ) -> None:
-        """Initialize smooth wall-function traction boundary weak form."""
+        """Initialize smooth wall-function traction boundary weak form.
+
+        Args:
+            wall_velocity: Optional moving/rotating wall velocity vector ``(d,)`` or
+                callable ``fn(coords[, time]) -> (..., d)``. When provided, wall shear
+                and impermeability act on the relative velocity ``v - v_wall``.
+        """
         super().__init__(
             name=name,
             fields=(vel_field,),
@@ -622,6 +629,21 @@ class TurbulentWallLawBCForm(WeakForm):
         self.kappa = float(kappa)
         self.normal_penalty = float(normal_penalty)
         self.u_reg = float(u_reg)
+        self.wall_velocity = wall_velocity
+
+    def _eval_wall_velocity(self, ctx: ElementEvalContext) -> Optional[NDArray[np.float64]]:
+        """Evaluate optional wall velocity ``(E, Q, d)`` at boundary quadrature points."""
+        if self.wall_velocity is None:
+            return None
+        if callable(self.wall_velocity):
+            try:
+                vw = self.wall_velocity(ctx.coords, ctx.time)
+            except TypeError:
+                vw = self.wall_velocity(ctx.coords)
+            vw_arr = np.asarray(vw, dtype=np.float64)
+            return np.broadcast_to(vw_arr, (ctx.n_elem, ctx.n_qp, ctx.spatial_dim))
+        vw_arr = np.asarray(self.wall_velocity, dtype=np.float64)
+        return np.broadcast_to(vw_arr, (ctx.n_elem, ctx.n_qp, ctx.spatial_dim))
 
     def _assemble_bc(
         self, ctx: ElementEvalContext, compute_jacobian: bool
@@ -634,15 +656,17 @@ class TurbulentWallLawBCForm(WeakForm):
         d = ctx.spatial_dim
         rho, mu = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
         nu = mu / np.maximum(rho, 1e-16)
+        v_wall = self._eval_wall_velocity(ctx)
 
         def _traction(v_loc: NDArray[np.float64]) -> NDArray[np.float64]:
             """Evaluate opposing tangential wall shear + optional normal impermeability penalty."""
-            vn = np.einsum("eqi,eqi->eq", v_loc, n)
-            v_tang = v_loc - vn[..., None] * n
+            v_rel = v_loc - v_wall if v_wall is not None else v_loc
+            vn = np.einsum("eqi,eqi->eq", v_rel, n)
+            v_tang = v_rel - vn[..., None] * n
             u_tang_sq = np.sum(v_tang * v_tang, axis=-1) + self.u_reg * self.u_reg
             u_tang = np.sqrt(u_tang_sq)
             u_tau = _solve_reichardt_friction_vel(u_tang, self.y_wall, nu, kappa=self.kappa)
-            # Wall shear vector opposing tangential flow: rho * u_tau^2 * (v_tang / u_tang)
+            # Wall shear vector opposing tangential relative flow: rho * u_tau^2 * (v_tang / u_tang)
             tau_vec = (rho * (u_tau * u_tau) / u_tang)[..., None] * v_tang
             if self.normal_penalty != 0.0:
                 tau_vec = tau_vec + (self.normal_penalty * vn)[..., None] * n
