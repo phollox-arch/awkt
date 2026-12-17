@@ -652,6 +652,8 @@ class Assembler:
             active_fields=active_fields,
             field_N=batch.field_N,
             field_grad_N=batch.field_grad_N,
+            connectivity=batch.connectivity,
+            n_mesh_nodes=self.geometry.n_nodes,
         )
 
     def _eval_facet_field_trace(

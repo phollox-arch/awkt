@@ -128,6 +128,14 @@ Menter, F. R., Kuntz, M., & Langtry, R. B. (2003). *Ten Years of Industrial Expe
 - **ISBN**: `1-56700-196-3`
 - **Record**: [Semantic Scholar CorpusID: 38105247](https://api.semanticscholar.org/CorpusID:38105247)
 
+### Spalart and Shur (1997)
+Spalart, P. R., & Shur, M. L. (1997). *On the sensitization of turbulence models to rotation and curvature*. Aerospace Science and Technology, 1(5), 297–302.
+- **DOI**: [10.1016/S1270-9638(97)90051-1](https://doi.org/10.1016/S1270-9638(97)90051-1)
+
+### Smirnov and Menter (2009)
+Smirnov, P. E., & Menter, F. R. (2009). *Sensitization of the SST Turbulence Model to Rotation and Curvature by Applying the Spalart–Shur Correction Term*. Journal of Turbomachinery, 131(4), 041010.
+- **DOI**: [10.1115/1.3070573](https://doi.org/10.1115/1.3070573)
+
 ### Driver and Seegmiller (1985)
 Driver, D. M., & Seegmiller, H. L. (1985). *Features of a reattaching turbulent shear layer in divergent channel flow*. AIAA Journal, 23(2), 163–171.
 - **DOI**: [10.2514/3.8890](https://doi.org/10.2514/3.8890)

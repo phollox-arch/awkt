@@ -80,6 +80,8 @@ class ElementEvalContext:
     active_fields: Optional[Tuple[str, ...]] = None
     field_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
     field_grad_N: Dict[str, NDArray[np.float64]] = field(default_factory=dict)
+    connectivity: Optional[NDArray[np.int64]] = None
+    n_mesh_nodes: int = 0
 
 
 @dataclass

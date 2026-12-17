@@ -488,3 +488,108 @@ def test_turbulent_wall_law_moving_wall_velocity() -> None:
         ) / (2.0 * eps)
     rel = float(np.linalg.norm(J - J_fd) / np.linalg.norm(J_fd))
     assert rel < 1e-6, f"Moving wall-law FD Jacobian rel_err={rel:.3e}"
+
+
+def test_k_omega_sst_cc_curvature_correction_signs_and_jacobian() -> None:
+    """Verify Smirnov-Menter (2009) SST-CC L2 projection signs, shear invariance, and (k,w) Jacobian."""
+    from awkt.mesh.geometry import ElementBlock, Geometry
+    from awkt.weak_forms.turbulence import (
+        _project_strain_material_derivative,
+        _smirnov_menter_curvature_factor,
+    )
+
+    # 1. Pure straight shear v = (y, 0): SST-CC must match standard SST identically (f_r1 == 1)
+    geom_sq = make_unit_square_mesh(3, 3, cell_type="quad4")
+    wall_sq = make_wall_distance_callable(geom_sq, ("bottom", "top"), wall_offset=0.05)
+    mdb_sq = MaterialDB()
+    mdb_sq.define_material("fluid", rho=1.0, mu=1e-3, wall_distance=wall_sq)
+    dm_sq = DOFManager(geom_sq, [Field("v", 2), Field("k", 1), Field("omega", 1)])
+    wf_std = KOmegaSSTForm("v", "k", "omega", domains=("domain",), log_omega=True, curvature_correction=False)
+    wf_cc = KOmegaSSTForm("v", "k", "omega", domains=("domain",), log_omega=True, curvature_correction=True)
+    mdb_sq.assign("domain", wf_std, "fluid")
+    mdb_sq.assign("domain", wf_cc, "fluid")
+    asm_std = Assembler(geom_sq, dm_sq, mdb_sq, [wf_std])
+    asm_cc = Assembler(geom_sq, dm_sq, mdb_sq, [wf_cc])
+
+    u_sh = np.zeros(dm_sq.n_dofs)
+    dm_sq.insert_field(u_sh, "v", np.column_stack((geom_sq.coords[:, 1], np.zeros(geom_sq.n_nodes))))
+    u_sh[dm_sq.field_slices["k"]] = 0.05
+    u_sh[dm_sq.field_slices["omega"]] = 2.0
+    np.testing.assert_allclose(
+        asm_cc.assemble_residual(u=u_sh), asm_std.assemble_residual(u=u_sh), rtol=1e-12, atol=1e-12
+    )
+
+    # 2. Curved 2D annulus: verify L2-projected f_r1 > 1 (inner spinning, Rayleigh-unstable)
+    #    and f_r1 < 1 (outer spinning, Rayleigh-stable)
+    nr, nt = 6, 24
+    ri, ro = 0.5, 1.0
+    r_vals = np.linspace(ri, ro, nr + 1)
+    th_vals = np.linspace(0.0, 2.0 * np.pi, nt, endpoint=False)
+    coords = np.array(
+        [[r * np.cos(th), r * np.sin(th)] for r in r_vals for th in th_vals], dtype=np.float64
+    )
+    quads = []
+    for ir in range(nr):
+        for it in range(nt):
+            it1 = (it + 1) % nt
+            quads.append([ir * nt + it, (ir + 1) * nt + it, (ir + 1) * nt + it1, ir * nt + it1])
+    geom_ann = Geometry(
+        coords=coords,
+        blocks=[ElementBlock("quad4", np.asarray(quads, dtype=np.int64), np.ones(len(quads), dtype=np.int64))],
+        physical_names={"domain": (1, 2)},
+    )
+    dm_ann = DOFManager(geom_ann, [Field("v", 2), Field("k", 1), Field("omega", 1)])
+    mdb_ann = MaterialDB()
+    mdb_ann.define_material("fluid", rho=1.0, mu=1e-3, wall_distance=0.1)
+    wf_ann = KOmegaSSTForm("v", "k", "omega", domains=("domain",), log_omega=True, curvature_correction=True)
+    mdb_ann.assign("domain", wf_ann, "fluid")
+    asm_ann = Assembler(geom_ann, dm_ann, mdb_ann, [wf_ann])
+
+    r_n = np.hypot(coords[:, 0], coords[:, 1])
+    th_n = np.arctan2(coords[:, 1], coords[:, 0])
+    # Inner spinning (w_i = 10, w_o = 0): Rayleigh-unstable -> f_r1 > 1
+    v_th_in = (10.0 * ri * ri / (ro * ro - ri * ri)) * (ro * ro / r_n - r_n)
+    v_in = np.column_stack((-v_th_in * np.sin(th_n), v_th_in * np.cos(th_n)))
+    # Outer spinning (w_i = 0, w_o = 10): Rayleigh-stable -> f_r1 < 1
+    v_th_out = (10.0 * ro * ro / (ro * ro - ri * ri)) * (r_n - ri * ri / r_n)
+    v_out = np.column_stack((-v_th_out * np.sin(th_n), v_th_out * np.cos(th_n)))
+
+    f_means = {}
+    for label, v_field in (("inner_unstable", v_in), ("outer_stable", v_out)):
+        u_a = np.zeros(dm_ann.n_dofs)
+        dm_ann.insert_field(u_a, "v", v_field)
+        u_a[dm_ann.field_slices["k"]] = 0.05
+        u_a[dm_ann.field_slices["omega"]] = np.log(5.0)
+        batch = asm_ann._batches[0]
+        ctx = asm_ann._build_context(batch, u_a, time=0.0)
+        gv = ctx.field_gradients["v"]
+        eps = 0.5 * (gv + np.swapaxes(gv, -1, -2))
+        ds_dt = _project_strain_material_derivative(ctx, ctx.field_values["v"], eps)
+        f_r1 = _smirnov_menter_curvature_factor(gv, eps, ds_dt, np.full((ctx.n_elem, ctx.n_qp), 5.0))
+        f_means[label] = float(np.mean(f_r1))
+
+    assert f_means["inner_unstable"] > 1.05, f"Expected f_r1 > 1 for unstable Couette, got {f_means['inner_unstable']:.4f}"
+    assert f_means["outer_stable"] < 0.90, f"Expected f_r1 < 1 for stable Couette, got {f_means['outer_stable']:.4f}"
+
+    # 3. Exact (k, omega) FD Jacobian consistency with curvature_correction=True & log_omega=True
+    rng = np.random.default_rng(101)
+    u_j = np.zeros(dm_ann.n_dofs)
+    dm_ann.insert_field(u_j, "v", v_in)
+    u_j[dm_ann.field_slices["k"]] = 0.04 + 0.02 * rng.random(geom_ann.n_nodes)
+    u_j[dm_ann.field_slices["omega"]] = 1.5 + 0.5 * rng.random(geom_ann.n_nodes)
+    kw_dofs = np.concatenate([
+        np.arange(dm_ann.field_slices["k"].start, dm_ann.field_slices["k"].stop),
+        np.arange(dm_ann.field_slices["omega"].start, dm_ann.field_slices["omega"].stop),
+    ])
+    J_kw = asm_ann.assemble_jacobian(u=u_j, active_fields=("k", "omega")).toarray()[np.ix_(kw_dofs, kw_dofs)]
+    eps_fd = 1e-6
+    J_fd = np.zeros_like(J_kw)
+    for col, dof in enumerate(kw_dofs):
+        step = np.zeros(dm_ann.n_dofs)
+        step[dof] = eps_fd
+        J_fd[:, col] = (
+            asm_ann.assemble_residual(u=u_j + step, active_fields=("k", "omega"))[kw_dofs]
+            - asm_ann.assemble_residual(u=u_j - step, active_fields=("k", "omega"))[kw_dofs]
+        ) / (2.0 * eps_fd)
+    rel_kw = float(np.linalg.norm(J_kw - J_fd) / np.linalg.norm(J_fd))
+    assert rel_kw < 1e-6, f"SST-CC (k, omega) FD Jacobian rel_err={rel_kw:.3e}"

@@ -1258,6 +1258,99 @@ class SpalartAllmarasForm(WeakForm):
         return Ke
 
 
+def _project_strain_material_derivative(
+    ctx: ElementEvalContext,
+    v: NDArray[np.float64],
+    eps: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Compute steady ``DS_ij/Dt = (v . grad) S_ij`` via lumped L2 nodal projection.
+
+    Projects Gauss-point strain-rate tensors ``eps`` of shape ``(E, Q, d, d)`` onto
+    mesh nodes with strictly positive lumped weights (standard row-sum on linear
+    elements, normalized ``N^2`` weights on higher-order elements so constant strain
+    tensors are reproduced exactly on every element type), then differentiates via
+    ``grad_N`` and contracts with ``v``.
+    """
+    if ctx.grad_N is None or ctx.connectivity is None or ctx.n_mesh_nodes <= 0:
+        return np.zeros_like(eps)
+    d = ctx.spatial_dim
+    # Positive partition-of-unity projection weights (exact for constant tensors)
+    if float(np.min(ctx.N)) >= -1e-12:
+        w_q = ctx.N  # (Q, N)
+    else:
+        n_sq = ctx.N * ctx.N
+        w_q = n_sq / np.sum(n_sq, axis=1, keepdims=True)
+
+    m_e = np.einsum("qa,eq->ea", w_q, ctx.jxw)  # (E, N)
+    rhs_e = np.einsum("qa,eqij,eq->eaij", w_q, eps, ctx.jxw)  # (E, N, d, d)
+
+    m_lumped = np.zeros(ctx.n_mesh_nodes, dtype=np.float64)
+    s_nodal = np.zeros((ctx.n_mesh_nodes, d, d), dtype=np.float64)
+    np.add.at(m_lumped, ctx.connectivity, m_e)
+    np.add.at(s_nodal, ctx.connectivity, rhs_e)
+    s_nodal /= np.maximum(m_lumped[:, None, None], 1e-30)
+
+    s_elem = s_nodal[ctx.connectivity]  # (E, N, d, d)
+    v_dot_gN = np.einsum("eqk,eqak->eqa", v, ctx.grad_N)  # (E, Q, N)
+    return np.einsum("eqa,eaij->eqij", v_dot_gN, s_elem)  # (E, Q, d, d)
+
+
+def _smirnov_menter_curvature_factor(
+    grad_v: NDArray[np.float64],
+    eps: NDArray[np.float64],
+    ds_dt: NDArray[np.float64],
+    w_pos: NDArray[np.float64],
+    frame_omega: Optional[NDArray[np.float64]] = None,
+    c_r1: float = 1.0,
+    c_r2: float = 2.0,
+    c_r3: float = 1.0,
+    max_factor: float = 1.25,
+) -> NDArray[np.float64]:
+    """Compute Smirnov & Menter (2009) SST-CC rotation/curvature multiplier ``f_r1``.
+
+    Returns ``f_r1 = max(0, min(f_rotation, max_factor))`` of shape ``(E, Q)``:
+        - ``f_r1 = 1`` in pure shear / straight-streamline flow (``DS/Dt = 0``, ``S = Omega``).
+        - ``f_r1 > 1`` (up to ``max_factor = 1.25``) in centrifugally unstable curvature/rotation.
+        - ``f_r1 < 1`` (down to ``0.0``) in stabilizing convex curvature / solid-body rotation.
+    """
+    d = grad_v.shape[-1]
+    omega_t = 0.5 * (grad_v - np.swapaxes(grad_v, -1, -2))
+    if frame_omega is not None:
+        # Absolute vorticity tensor: Omega_abs_ij = Omega_rel_ij - eps_ijk * frame_omega_k
+        rot_t = np.zeros((d, d), dtype=np.float64)
+        if d == 2:
+            wz = float(frame_omega[-1])
+            rot_t[0, 1] = -wz
+            rot_t[1, 0] = wz
+        elif d == 3:
+            wx, wy, wz = float(frame_omega[0]), float(frame_omega[1]), float(frame_omega[2])
+            rot_t[0, 1], rot_t[1, 0] = -wz, wz
+            rot_t[0, 2], rot_t[2, 0] = wy, -wy
+            rot_t[1, 2], rot_t[2, 1] = -wx, wx
+        omega_t = omega_t + rot_t[None, None, :, :]
+
+    s_sq = 2.0 * np.sum(eps * eps, axis=(-2, -1))
+    om_sq = 2.0 * np.sum(omega_t * omega_t, axis=(-2, -1))
+    s_mag = np.sqrt(np.maximum(s_sq, 0.0))
+    om_mag = np.sqrt(np.maximum(om_sq, 0.0))
+
+    d_sq = np.maximum(s_sq, 0.09 * w_pos * w_pos)
+    d_mag = np.sqrt(np.maximum(d_sq, 1e-30))
+
+    # r* = S / Omega, r_tilde = 2 * Omega_ik * S_jk * (DS_ij/Dt) / (Omega * D^3)
+    om_safe = np.maximum(om_mag, 1e-12)
+    r_star = s_mag / om_safe
+    num = 2.0 * np.einsum("eqik,eqjk,eqij->eq", omega_t, eps, ds_dt)
+    denom = om_safe * np.maximum(d_mag * d_sq, 1e-30)
+    r_tilde = num / denom
+
+    f_rot = (1.0 + c_r1) * (2.0 * r_star / (1.0 + r_star)) * (1.0 - c_r3 * np.arctan(c_r2 * r_tilde)) - c_r1
+    f_r1 = np.clip(f_rot, 0.0, max_factor)
+    # In quiescent regions (both S and Omega ~ 0), recover neutral f_r1 = 1.0
+    quiescent = (s_mag < 1e-10) & (om_mag < 1e-10)
+    return np.where(quiescent, 1.0, f_r1)
+
+
 class KOmegaSSTForm(WeakForm):
     """Menter (2003) two-equation SST k-omega turbulence transport form.
 
@@ -1283,6 +1376,9 @@ class KOmegaSSTForm(WeakForm):
         quadrature_order: Optional[int] = None,
         name: str = "k_omega_sst",
         log_omega: bool = False,
+        curvature_correction: bool = False,
+        frame_omega: Optional[Sequence[float]] = None,
+        cc_max_factor: float = 1.25,
     ) -> None:
         """Initialize Menter SST k-omega transport weak form.
 
@@ -1290,6 +1386,13 @@ class KOmegaSSTForm(WeakForm):
             log_omega: When ``True``, ``omega_field`` stores ``tilde_omega = ln(omega)``
                 so ``omega = exp(tilde_omega) > 0`` identically without positivity clipping,
                 and the transformed log-omega transport equation is assembled.
+            curvature_correction: When ``True``, enables the Smirnov & Menter (2009)
+                ``SST-CC`` rotation/curvature correction (multiplying ``P_k`` and
+                ``P_omega`` by ``f_r1`` computed via lumped L2 nodal projection of the
+                strain-rate material derivative ``DS_ij/Dt``).
+            frame_omega: Optional system rotation angular velocity vector ``(rad/s)``
+                for rotating-frame / MRF simulations when ``curvature_correction=True``.
+            cc_max_factor: Upper cap on ``f_r1`` (default ``1.25`` per Smirnov & Menter 2009).
         """
         super().__init__(
             name=name,
@@ -1311,6 +1414,11 @@ class KOmegaSSTForm(WeakForm):
         self.supg = bool(supg)
         self.supg_scale = float(supg_scale)
         self.log_omega = bool(log_omega)
+        self.curvature_correction = bool(curvature_correction)
+        self.frame_omega = (
+            np.asarray(frame_omega, dtype=np.float64) if frame_omega is not None else None
+        )
+        self.cc_max_factor = float(cc_max_factor)
 
     def _sst_residual_blocks(
         self,
@@ -1324,6 +1432,7 @@ class KOmegaSSTForm(WeakForm):
         d_w: NDArray[np.float64],
         rho: NDArray[np.float64],
         mu_mol: NDArray[np.float64],
+        ds_dt: Optional[NDArray[np.float64]] = None,
     ) -> Tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Evaluate ``(Re_k, Re_w)`` of shapes ``(E, N)`` for Menter SST 2003 (raw or log-omega)."""
         nu_mol = mu_mol / np.maximum(rho, 1e-16)
@@ -1360,6 +1469,23 @@ class KOmegaSSTForm(WeakForm):
         # Algebraically cancel mu_t in omega production to avoid 0/0 spikes near k=0 walls
         nu_t = np.maximum(mu_t / np.maximum(rho, 1e-16), 1e-16)
         prod_w = gamma * rho * np.minimum(s_sq, pk_cap / (rho * nu_t))
+
+        if self.curvature_correction:
+            ds_dt_eff = (
+                ds_dt
+                if ds_dt is not None
+                else _project_strain_material_derivative(ctx, v, eps)
+            )
+            f_r1 = _smirnov_menter_curvature_factor(
+                grad_v,
+                eps,
+                ds_dt_eff,
+                w_pos,
+                frame_omega=self.frame_omega,
+                max_factor=self.cc_max_factor,
+            )
+            p_k = f_r1 * p_k
+            prod_w = f_r1 * prod_w
 
         adv_k = rho * np.einsum("eqd,eqd->eq", v, grad_k)
         adv_w = rho * np.einsum("eqd,eqd->eq", v, grad_w)
@@ -1426,9 +1552,14 @@ class KOmegaSSTForm(WeakForm):
         d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
         rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
 
+        ds_dt = None
+        if self.curvature_correction:
+            eps_base = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
+            ds_dt = _project_strain_material_derivative(ctx, v, eps_base)
+
         Re = np.zeros((E, n_edof), dtype=np.float64)
         Re_k, Re_w = self._sst_residual_blocks(
-            ctx, v, grad_v, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+            ctx, v, grad_v, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol, ds_dt=ds_dt
         )
         Re[:, n_v : n_v + N] = Re_k
         Re[:, n_v + N :] = Re_w
@@ -1454,10 +1585,10 @@ class KOmegaSSTForm(WeakForm):
                     dgv = np.zeros_like(grad_v)
                     dgv[:, :, comp, :] = gna * eps_v[..., None]
                     rkp, rwp = self._sst_residual_blocks(
-                        ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                        ctx, v + dv, grad_v + dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol, ds_dt=ds_dt
                     )
                     rkm, rwm = self._sst_residual_blocks(
-                        ctx, v - dv, grad_v - dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol
+                        ctx, v - dv, grad_v - dgv, k_val, grad_k, w_val, grad_w, d_w, rho, mu_mol, ds_dt=ds_dt
                     )
                     _write_col(a * d + comp, rkp, rwp, rkm, rwm, eps_v)
 
@@ -1467,10 +1598,10 @@ class KOmegaSSTForm(WeakForm):
                 dk = ctx.N[:, a][None, :] * eps_k
                 dgk = ctx.grad_N[:, :, a, :] * eps_k[..., None]
                 rkp, rwp = self._sst_residual_blocks(
-                    ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val + dk, grad_k + dgk, w_val, grad_w, d_w, rho, mu_mol, ds_dt=ds_dt
                 )
                 rkm, rwm = self._sst_residual_blocks(
-                    ctx, v, grad_v, k_val - dk, grad_k - dgk, w_val, grad_w, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val - dk, grad_k - dgk, w_val, grad_w, d_w, rho, mu_mol, ds_dt=ds_dt
                 )
                 _write_col(n_v + a, rkp, rwp, rkm, rwm, eps_k)
 
@@ -1480,10 +1611,10 @@ class KOmegaSSTForm(WeakForm):
                 dw = ctx.N[:, a][None, :] * eps_w
                 dgw = ctx.grad_N[:, :, a, :] * eps_w[..., None]
                 rkp, rwp = self._sst_residual_blocks(
-                    ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val, grad_k, w_val + dw, grad_w + dgw, d_w, rho, mu_mol, ds_dt=ds_dt
                 )
                 rkm, rwm = self._sst_residual_blocks(
-                    ctx, v, grad_v, k_val, grad_k, w_val - dw, grad_w - dgw, d_w, rho, mu_mol
+                    ctx, v, grad_v, k_val, grad_k, w_val - dw, grad_w - dgw, d_w, rho, mu_mol, ds_dt=ds_dt
                 )
                 _write_col(n_v + N + a, rkp, rwp, rkm, rwm, eps_w)
 
