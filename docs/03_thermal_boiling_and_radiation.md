@@ -2,6 +2,8 @@
 
 AWKT covers linear/nonlinear conduction, stabilized advection–diffusion, constant-pressure enthalpy boiling backed by **CoolProp**, fully coupled low-Mach boiling fluid flow, surface radiation, and participating-media P1 radiative transfer.
 
+![Thermal Transport, Two-Phase CoolProp Boiling & Participating-Media P1 Radiation](./assets/03_thermal_boiling_radiation.svg)
+
 ---
 
 ## How Thermal Modules Stack in an AWKT Script (Hierarchy)

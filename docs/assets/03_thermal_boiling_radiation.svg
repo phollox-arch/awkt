@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390" font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+    </marker>
+    <marker id="arr3-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c0392b" />
+    </marker>
+  </defs>
+
+  <rect width="920" height="390" rx="10" fill="rgba(255,255,255,0.75)" />
+
+  <text x="460" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#1a1a1a">
+    Thermal Transport, Two-Phase CoolProp Boiling &amp; Participating-Media P1 Radiation
+  </text>
+
+  <!-- ==================== LEFT: COOLPROP ENTHALPY-TEMPERATURE BOILING MAP ==================== -->
+  <rect x="20" y="44" width="445" height="328" rx="8" fill="#ffffff" stroke="#2874a6" stroke-width="1.6" />
+  <rect x="20" y="44" width="445" height="26" rx="8" fill="#2874a6" />
+  <text x="242" y="61" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Two-Phase Enthalpy Formulation (CoolProp H–P &amp; LowMachBoilingFlowForm)
+  </text>
+
+  <!-- Phase background regions -->
+  <rect x="75" y="88" width="95" height="170" fill="#d6eaf8" />
+  <rect x="170" y="88" width="175" height="170" fill="#fef5e7" />
+  <rect x="345" y="88" width="95" height="170" fill="#fdedec" />
+
+  <!-- Axes -->
+  <line x1="75" y1="258" x2="445" y2="258" stroke="#222" stroke-width="1.5" />
+  <line x1="75" y1="88" x2="75" y2="258" stroke="#222" stroke-width="1.5" />
+  <text x="260" y="286" text-anchor="middle" font-size="10" font-weight="bold" fill="#222">Specific Enthalpy h (J/kg)</text>
+  <text x="44" y="173" text-anchor="middle" font-size="10" font-weight="bold" fill="#c0392b" transform="rotate(-90 44 173)">Temperature T (K)</text>
+
+  <!-- Phase boundary dashed verticals -->
+  <line x1="170" y1="88" x2="170" y2="258" stroke="#7d6608" stroke-width="1.2" stroke-dasharray="4,3" />
+  <line x1="345" y1="88" x2="345" y2="258" stroke="#7d6608" stroke-width="1.2" stroke-dasharray="4,3" />
+  <text x="170" y="272" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1b4f72">h_f (x=0)</text>
+  <text x="345" y="272" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#922b21">h_g (x=1)</text>
+
+  <!-- Temperature T(h) curve: rising liquid -> flat T_sat plateau -> rising vapor -->
+  <polyline points="75,242 170,175 345,175 435,96" fill="none" stroke="#c0392b" stroke-width="2.6" />
+  <circle cx="170" cy="175" r="4" fill="#c0392b" />
+  <circle cx="345" cy="175" r="4" fill="#c0392b" />
+  <text x="257" y="166" text-anchor="middle" font-size="9.8" font-weight="bold" fill="#c0392b">T = T_sat(P_0)  (Isothermal Boiling)</text>
+
+  <!-- Density rho(h) curve (secondary dashed blue): high liquid -> sharp hyperbolic drop -> low vapor -->
+  <path d="M 75 104 L 170 112 C 195 190, 235 236, 345 247 L 435 251" fill="none" stroke="#1f618d" stroke-width="2" stroke-dasharray="6,3" />
+  <text x="122" y="102" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#1f618d">ρ_l (~958)</text>
+  <text x="392" y="244" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#1f618d">ρ_g (~0.6)</text>
+
+  <!-- Region labels -->
+  <text x="122" y="132" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#1b4f72">Subcooled</text>
+  <text x="122" y="144" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#1b4f72">Liquid</text>
+  <text x="257" y="114" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#7d6608">Two-Phase Mixture</text>
+  <text x="257" y="128" text-anchor="middle" font-size="8.8" fill="#555">x = (h − h_f) / (h_g − h_f)</text>
+  <text x="257" y="141" text-anchor="middle" font-size="8.8" fill="#555">∇·v = −(1/ρ)(Dρ/Dt) &gt; 0</text>
+  <text x="392" y="156" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#922b21">Superheated</text>
+  <text x="392" y="168" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#922b21">Vapor</text>
+
+  <!-- Bottom note box on left -->
+  <rect x="34" y="298" width="417" height="62" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="44" y="314" font-size="9.2" font-weight="bold" fill="#1b4f72">Why solve Enthalpy h instead of T for boiling?</text>
+  <text x="44" y="328" font-size="8.8" fill="#333">• T is constant across h_f ≤ h ≤ h_g (infinite c_p = ∂h/∂T → singular T PDE).</text>
+  <text x="44" y="341" font-size="8.8" fill="#333">• CoolProp mode="optimized" precomputes vectorized (T, ρ, μ, k, x) splines</text>
+  <text x="44" y="354" font-size="8.8" fill="#333">  so LowMachBoilingFlowForm couples ∇·(ρv)=0 + thermal expansion smoothly.</text>
+
+  <!-- ==================== RIGHT: CONDUCTION + RADIATION COUPLING ==================== -->
+  <rect x="485" y="44" width="415" height="328" rx="8" fill="#ffffff" stroke="#b03a2e" stroke-width="1.6" />
+  <rect x="485" y="44" width="415" height="26" rx="8" fill="#b03a2e" />
+  <text x="692" y="61" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Coupled Thermal &amp; Participating-Media P1 Radiation
+  </text>
+
+  <!-- Thermal energy box -->
+  <rect x="505" y="88" width="375" height="80" rx="6" fill="#fdedec" stroke="#c0392b" stroke-width="1.5" />
+  <text x="692" y="105" text-anchor="middle" font-size="10.2" font-weight="bold" fill="#922b21">Energy Equation — Temperature Field T</text>
+  <text x="692" y="121" text-anchor="middle" font-size="9.3" fill="#222">ρ c_p (∂T/∂t + v·∇T) − ∇·(k ∇T) = Q − ∇·q_rad</text>
+  <text x="692" y="137" text-anchor="middle" font-size="8.8" fill="#444">DiffusionForm / ConvectionDiffusionForm (SUPG)</text>
+  <text x="692" y="152" text-anchor="middle" font-size="8.7" fill="#555">Wall BCs: NeumannBC • RobinBC • ThermalRadiationBCForm (εσ(T⁴−T_∞⁴))</text>
+
+  <!-- Bidirectional coupling arrows -->
+  <line x1="600" y1="168" x2="600" y2="210" stroke="#c0392b" stroke-width="2" marker-end="url(#arr3-r)" />
+  <text x="592" y="191" text-anchor="end" font-size="8.8" font-weight="bold" fill="#c0392b">Emission 4κ_a σ n² T⁴</text>
+
+  <line x1="785" y1="212" x2="785" y2="170" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr3)" />
+  <text x="793" y="191" text-anchor="start" font-size="8.8" font-weight="bold" fill="#2c3e50">−∇·q_rad = κ_a(G − 4σ n² T⁴)</text>
+
+  <!-- P1 Radiation box -->
+  <rect x="505" y="212" width="375" height="76" rx="6" fill="#fef9e7" stroke="#b7950b" stroke-width="1.5" />
+  <text x="692" y="229" text-anchor="middle" font-size="10.2" font-weight="bold" fill="#7d6608">P1 Radiation — Incident Radiation Field G (W/m²)</text>
+  <text x="692" y="245" text-anchor="middle" font-size="9.3" fill="#222">−∇·(Γ_P1 ∇G) + κ_a G = 4 κ_a σ n² T⁴</text>
+  <text x="692" y="260" text-anchor="middle" font-size="8.8" fill="#444">Γ_P1 = 1 / [ 3(κ_a + κ_s) − A₁ κ_s ]  (anisotropic scattering)</text>
+  <text x="692" y="275" text-anchor="middle" font-size="8.8" fill="#555">Boundary: MarshakRadiationBCForm  q_rad·n = [ε_w/(2(2−ε_w))](4σ n² T_w⁴ − G)</text>
+
+  <!-- Bottom note box on right -->
+  <rect x="505" y="298" width="375" height="62" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="515" y="314" font-size="9.2" font-weight="bold" fill="#922b21">Exact Monolithic Newton Coupling:</text>
+  <text x="515" y="328" font-size="8.8" fill="#333">• Both P1RadiationForm and MarshakRadiationBCForm assemble exact</text>
+  <text x="515" y="341" font-size="8.8" fill="#333">  4σ n² T³ cross-tangents (K_TG, K_GT) for quadratic convergence.</text>
+  <text x="515" y="354" font-size="8.8" fill="#333">• Set couple_wall_temperature=True for adiabatic radiative walls.</text>
+</svg>

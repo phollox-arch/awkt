@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1f618d" />
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e8449" />
+    </marker>
+  </defs>
+
+  <!-- 0.75-alpha white background for comfortable dark-mode viewing -->
+  <rect width="920" height="430" rx="10" fill="rgba(255,255,255,0.75)" />
+
+  <text x="460" y="28" text-anchor="middle" font-size="16" font-weight="bold" fill="#1a1a1a">
+    AWKT End-to-End Finite-Element Pipeline &amp; Monolithic Multiphysics Architecture
+  </text>
+
+  <!-- ==================== STAGE 1: MESH & GEOMETRY ==================== -->
+  <rect x="20" y="50" width="165" height="190" rx="8" fill="#eaf2f8" stroke="#2874a6" stroke-width="1.8" />
+  <rect x="20" y="50" width="165" height="28" rx="8" fill="#2874a6" />
+  <text x="102" y="69" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#ffffff">1. Mesh (awkt.mesh)</text>
+
+  <text x="30" y="96" font-size="10.2" font-weight="bold" fill="#1b4f72">Geometry &amp; Gmsh I/O</text>
+  <text x="30" y="112" font-size="9.5" fill="#222">• 1D: line2, line3</text>
+  <text x="30" y="126" font-size="9.5" fill="#222">• 2D: tri3/6, quad4/8/9</text>
+  <text x="30" y="140" font-size="9.5" fill="#222">• 3D: tet4/10, hex8/20/27</text>
+  <text x="30" y="156" font-size="9.5" fill="#222">• Physical tags (id, dim)</text>
+  <text x="30" y="170" font-size="9.5" fill="#222">• check_quality() (detJ&gt;0)</text>
+  <text x="30" y="184" font-size="9.5" fill="#222">• Curved facet normals</text>
+  <rect x="30" y="196" width="145" height="34" rx="5" fill="#ffffff" stroke="#85c1e9" stroke-width="1" />
+  <text x="102" y="210" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#1f618d">Reference Elements</text>
+  <text x="102" y="223" text-anchor="middle" font-size="8.8" fill="#333">Gauss-Legendre / Dunavant</text>
+
+  <!-- ==================== STAGE 2: DOF & MATERIALS ==================== -->
+  <rect x="210" y="50" width="185" height="110" rx="8" fill="#fef9e7" stroke="#b7950b" stroke-width="1.8" />
+  <rect x="210" y="50" width="185" height="26" rx="8" fill="#b7950b" />
+  <text x="302" y="68" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#ffffff">2a. DOFManager (awkt.dof)</text>
+  <text x="220" y="92" font-size="9.5" fill="#222">• Nodal H¹ (order=1 corner TH)</text>
+  <text x="220" y="106" font-size="9.5" fill="#222">• Element-wise DG0 tensors</text>
+  <text x="220" y="120" font-size="9.5" fill="#222">• Nédélec H(curl) edge DOFs</text>
+  <text x="220" y="134" font-size="9.5" fill="#222">• DirichletBC (sym. lifting)</text>
+  <text x="220" y="148" font-size="9.5" fill="#222">• Global contiguous block u</text>
+
+  <rect x="210" y="172" width="185" height="92" rx="8" fill="#e8f8f5" stroke="#148f77" stroke-width="1.8" />
+  <rect x="210" y="172" width="185" height="26" rx="8" fill="#148f77" />
+  <text x="302" y="190" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#ffffff">2b. MaterialDB &amp; CoolProp</text>
+  <text x="220" y="213" font-size="9.5" fill="#222">• Constant or f(x, t, fields)</text>
+  <text x="220" y="227" font-size="9.5" fill="#222">• CoolProp real-fluid H-P</text>
+  <text x="220" y="241" font-size="9.5" fill="#222">• Per-(domain, weak_form)</text>
+  <text x="220" y="255" font-size="9.5" fill="#222">  material assignment</text>
+
+  <!-- ==================== STAGE 3: WEAK FORMS + ASSEMBLER ==================== -->
+  <rect x="420" y="50" width="225" height="214" rx="8" fill="#f4ecf7" stroke="#7d3c98" stroke-width="1.8" />
+  <rect x="420" y="50" width="225" height="28" rx="8" fill="#7d3c98" />
+  <text x="532" y="69" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#ffffff">3. Assembler &amp; WeakForms</text>
+
+  <rect x="432" y="88" width="201" height="58" rx="5" fill="#ffffff" stroke="#bb8fce" stroke-width="1.2" />
+  <text x="532" y="102" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b2c6f">Additive WeakForm Composition</text>
+  <text x="440" y="117" font-size="9.2" fill="#222">Fluids / RANS / LES • Thermal / P1 / Boiling</text>
+  <text x="440" y="131" font-size="9.2" fill="#222">Elasticity / Shells / Beams • EM / Microwaves</text>
+
+  <text x="432" y="163" font-size="9.5" font-weight="bold" fill="#5b2c6f">Precomputed Assembly Kernels:</text>
+  <text x="432" y="178" font-size="9.4" fill="#222">• Numba parallel kinematics (J, grad_N)</text>
+  <text x="432" y="192" font-size="9.4" fill="#222">• Graph-colored race-free CSR scatter</text>
+  <text x="432" y="206" font-size="9.4" fill="#222">• Mixed-order field_N / field_grad_N</text>
+  <text x="432" y="220" font-size="9.4" fill="#222">• active_fields row/col masking</text>
+  <text x="432" y="234" font-size="9.4" fill="#222">• Lumped L² nodal projection (SST-CC)</text>
+  <text x="432" y="252" font-size="9.5" font-weight="bold" fill="#1a5276">→ Assembles (K, R, M) sparse CSR</text>
+
+  <!-- ==================== STAGE 4: SOLVERS & BACKENDS ==================== -->
+  <rect x="670" y="50" width="230" height="214" rx="8" fill="#fdedec" stroke="#b03a2e" stroke-width="1.8" />
+  <rect x="670" y="50" width="230" height="28" rx="8" fill="#b03a2e" />
+  <text x="785" y="69" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#ffffff">4. Solvers &amp; Linear Backends</text>
+
+  <rect x="682" y="88" width="206" height="86" rx="5" fill="#ffffff" stroke="#e6b0aa" stroke-width="1.2" />
+  <text x="785" y="102" text-anchor="middle" font-size="10" font-weight="bold" fill="#922b21">High-Level Solvers</text>
+  <text x="690" y="117" font-size="9.2" fill="#222">• LinearStaticSolver (K u = -R)</text>
+  <text x="690" y="131" font-size="9.2" fill="#222">• NewtonRaphsonSolver (Armijo LS)</text>
+  <text x="690" y="145" font-size="9.2" fill="#222">• TransientSolver (θ-method + NL)</text>
+  <text x="690" y="159" font-size="9.2" fill="#222">• SegregatedCoupledSolver (pseudo-dt)</text>
+  <text x="690" y="170" font-size="9.2" fill="#222">• EigenSolver (modal + LSA stability)</text>
+
+  <rect x="682" y="184" width="206" height="68" rx="5" fill="#ffffff" stroke="#e6b0aa" stroke-width="1.2" />
+  <text x="785" y="198" text-anchor="middle" font-size="10" font-weight="bold" fill="#922b21">Linear / Eigen Backends</text>
+  <text x="690" y="213" font-size="9.2" fill="#222">• SciPyBackend: spsolve, cg, gmres,</text>
+  <text x="690" y="226" font-size="9.2" fill="#222">  bicgstab + ILU/Jacobi, eigsh/eigs</text>
+  <text x="690" y="241" font-size="9.2" fill="#222">• PETScBackend: KSP + ASM/GAMG/LU</text>
+
+  <!-- ==================== BOTTOM BAR: MONOLITHIC BLOCK LAYOUT & I/O ==================== -->
+  <rect x="20" y="294" width="540" height="114" rx="8" fill="#ffffff" stroke="#5d6d7e" stroke-width="1.5" />
+  <text x="290" y="313" text-anchor="middle" font-size="11" font-weight="bold" fill="#2c3e50">
+    Monolithic Coupled Jacobian Structure (Example: 3D RANS + Thermal)
+  </text>
+
+  <!-- 3x3 Jacobian matrix visual -->
+  <rect x="40" y="324" width="46" height="22" fill="#aed6f1" stroke="#2874a6" stroke-width="1" />
+  <text x="63" y="339" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#154360">K_vv</text>
+  <rect x="86" y="324" width="46" height="22" fill="#d6eaf8" stroke="#2874a6" stroke-width="1" />
+  <text x="109" y="339" text-anchor="middle" font-size="9.5" fill="#154360">K_vp</text>
+  <rect x="132" y="324" width="52" height="22" fill="#fadbd8" stroke="#b03a2e" stroke-width="1" />
+  <text x="158" y="339" text-anchor="middle" font-size="9.2" fill="#78281f">K_v,turb</text>
+
+  <rect x="40" y="346" width="46" height="22" fill="#d6eaf8" stroke="#2874a6" stroke-width="1" />
+  <text x="63" y="361" text-anchor="middle" font-size="9.5" fill="#154360">K_pv</text>
+  <rect x="86" y="346" width="46" height="22" fill="#ebf5fb" stroke="#2874a6" stroke-width="1" />
+  <text x="109" y="361" text-anchor="middle" font-size="9" fill="#154360">PSPG/0</text>
+  <rect x="132" y="346" width="52" height="22" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="158" y="361" text-anchor="middle" font-size="9.5" fill="#999">0</text>
+
+  <rect x="40" y="368" width="46" height="22" fill="#f5eef8" stroke="#7d3c98" stroke-width="1" />
+  <text x="63" y="383" text-anchor="middle" font-size="9.2" fill="#5b2c6f">K_t,v</text>
+  <rect x="86" y="368" width="46" height="22" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="109" y="383" text-anchor="middle" font-size="9.5" fill="#999">0</text>
+  <rect x="132" y="368" width="52" height="22" fill="#e8daef" stroke="#7d3c98" stroke-width="1" />
+  <text x="158" y="383" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#5b2c6f">K_t,t+M/dt</text>
+
+  <text x="206" y="340" font-size="9.6" fill="#222">• <tspan font-weight="bold">Monolithic Newton:</tspan> solves full coupled block K Δu = -R</text>
+  <text x="206" y="357" font-size="9.6" fill="#222">• <tspan font-weight="bold">Segregated Gauss–Seidel:</tspan> slices active_fields blocks</text>
+  <text x="206" y="372" font-size="9.6" fill="#222">  [("v","p"), ("k","omega")] with pseudo-time M/Δt_p</text>
+  <text x="206" y="389" font-size="9.6" fill="#222">• <tspan font-weight="bold">Taylor–Hood:</tspan> Field("p", 1, order=1) → PSPG = 0</text>
+
+  <!-- Stage 5: Post-processing & VTK/PVD -->
+  <rect x="590" y="294" width="310" height="114" rx="8" fill="#eafaf1" stroke="#1e8449" stroke-width="1.8" />
+  <rect x="590" y="294" width="310" height="26" rx="8" fill="#1e8449" />
+  <text x="745" y="312" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#ffffff">5. Postprocessing &amp; Export (awkt.io)</text>
+  <text x="602" y="336" font-size="9.5" fill="#222">• DOFManager.extract_field() (auto-interpolates TH p)</text>
+  <text x="602" y="352" font-size="9.5" fill="#222">• Physics postprocessors: stress/von Mises, μ_t/μ,</text>
+  <text x="602" y="366" font-size="9.5" fill="#222">  B/H fields, microwave heating Q_mw, Q-criterion</text>
+  <text x="602" y="383" font-size="9.5" fill="#145a32" font-weight="bold">• write_vtu() &amp; write_pvd() → ParaView ready</text>
+
+  <!-- Connecting arrows -->
+  <line x1="185" y1="105" x2="208" y2="105" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr)" />
+  <line x1="185" y1="210" x2="208" y2="210" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr)" />
+  <line x1="395" y1="110" x2="418" y2="110" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr)" />
+  <line x1="395" y1="215" x2="418" y2="215" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr)" />
+  <line x1="645" y1="155" x2="668" y2="155" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr)" />
+  <line x1="785" y1="264" x2="785" y2="292" stroke="#1e8449" stroke-width="2" marker-end="url(#arr-g)" />
+  <path d="M 710 264 L 710 279 L 532 279 L 532 266" fill="none" stroke="#1f618d" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arr-b)" />
+  <text x="620" y="275" text-anchor="middle" font-size="8.6" fill="#1f618d">Newton / Transient / Segregated loop</text>
+</svg>

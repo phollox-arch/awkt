@@ -79,6 +79,7 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 - Finite-time Lyapunov exponents (FTLE) computation.
 - **Adaptive time-stepping & temporal error control** (`TransientSolver` adaptive `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations)
 - **JIT-compiled material properties & Numba weak-form kernels** (`@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes, extending the existing cached `CoolProp` table optimization)
+- **Built-in solid material property presets (`awkt.materials.solids`)**: Zero-dependency curated catalog of cited, temperature-dependent engineering solids (`k(T)`, `cp(T)`, `E(T)`, `nu`, `alpha(T)`, `rho`, valid `T`-range from NIST / Eurocode 3 / ASME II-D / Incropera & DeWitt) covering carbon & stainless steels, copper, aluminum alloys, titanium, Inconel, glass, PTFE, elastomers/rubbers, concrete, and composites, with a `CoolProp`-style helper API (`add_solid_material(mdb, "steel_304", ...)`).
 - Spectral elements (GLL/Gauss-Lobatto-Legendre)
 - Discontinuous Galerkin (DG) method for transport equations
 - Solution-driven adaptive mesh refinement (AMR) for shocks, steep gradients, error control, etc.

@@ -2,6 +2,8 @@
 
 AWKT supports 2D/3D continuum solid mechanics (linear elasticity, coupled thermo-elasticity, and finite-strain Neo-Hookean hyperelasticity), nodal stress/von Mises recovery, modal analysis, and reduced-dimensional 1D/2D structural manifold elements (Timoshenko beams, pressurized pipes, and Mindlin–Reissner shells).
 
+![Solid Mechanics & Structural Manifolds: Timoshenko Beams/Pipes, MITC4 Shells & Continuum Elasticity](./assets/04_structural_kinematics.svg)
+
 ---
 
 ## How Structural Modules Stack in an AWKT Script (Hierarchy)

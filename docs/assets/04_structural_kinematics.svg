@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390" font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+    </marker>
+    <marker id="arr4-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c0392b" />
+    </marker>
+    <marker id="arr4-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1f618d" />
+    </marker>
+  </defs>
+
+  <rect width="920" height="390" rx="10" fill="rgba(255,255,255,0.75)" />
+
+  <text x="460" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#1a1a1a">
+    Solid Mechanics &amp; Structural Manifolds: Timoshenko Beams/Pipes, MITC4 Shells &amp; Continuum Elasticity
+  </text>
+
+  <!-- ==================== PANEL 1: TIMOSHENKO BEAM & PIPE (6-DOF) ==================== -->
+  <rect x="20" y="44" width="286" height="328" rx="8" fill="#ffffff" stroke="#2874a6" stroke-width="1.6" />
+  <rect x="20" y="44" width="286" height="26" rx="8" fill="#2874a6" />
+  <text x="163" y="61" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#ffffff">1D Timoshenko Beam &amp; Pipe (6-DOF)</text>
+
+  <!-- Undeformed & deformed beam neutral axis -->
+  <line x1="42" y1="138" x2="270" y2="138" stroke="#999" stroke-width="1.3" stroke-dasharray="5,3" />
+  <path d="M 42 138 Q 160 138, 268 104" fill="none" stroke="#1f618d" stroke-width="2.6" />
+  <!-- Cross section tilted by theta != dw/dx -->
+  <line x1="210" y1="90" x2="224" y2="148" stroke="#c0392b" stroke-width="2.2" />
+  <!-- Normal to deformed curve (dashed) -->
+  <line x1="205" y1="92" x2="229" y2="146" stroke="#1f618d" stroke-width="1.2" stroke-dasharray="3,2" />
+  <text x="234" y="102" font-size="9" font-weight="bold" fill="#c0392b">γ = dw/ds − θ</text>
+  <text x="234" y="114" font-size="8.5" fill="#444">(transverse shear)</text>
+
+  <!-- Local triad (t, n1, n2) -->
+  <line x1="58" y1="138" x2="108" y2="138" stroke="#2c3e50" stroke-width="1.8" marker-end="url(#arr4)" />
+  <text x="112" y="142" font-size="9.2" font-weight="bold" fill="#2c3e50">t</text>
+  <line x1="58" y1="138" x2="58" y2="92" stroke="#1f618d" stroke-width="1.8" marker-end="url(#arr4-b)" />
+  <text x="64" y="96" font-size="9.2" font-weight="bold" fill="#1f618d">n₁</text>
+  <line x1="58" y1="138" x2="36" y2="162" stroke="#c0392b" stroke-width="1.6" marker-end="url(#arr4-r)" />
+  <text x="30" y="172" font-size="9.2" font-weight="bold" fill="#c0392b">n₂</text>
+
+  <!-- Pipe cross section inset -->
+  <circle cx="96" cy="222" r="28" fill="#d6eaf8" stroke="#1b4f72" stroke-width="2" />
+  <circle cx="96" cy="222" r="19" fill="#ffffff" stroke="#c0392b" stroke-width="1.5" />
+  <text x="96" y="226" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#c0392b">P_int</text>
+  <text x="136" y="206" font-size="9.2" font-weight="bold" fill="#1b4f72">PipeStructuralForm:</text>
+  <text x="136" y="220" font-size="8.6" fill="#333">• r_o, t_wall → A, I, J, κ</text>
+  <text x="136" y="233" font-size="8.6" fill="#333">• Closed-end axial P·π r_i²</text>
+  <text x="136" y="246" font-size="8.6" fill="#333">• Hoop σ_θ = P r_i / t_wall</text>
+
+  <!-- Summary box -->
+  <rect x="32" y="268" width="262" height="92" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="42" y="284" font-size="9.2" font-weight="bold" fill="#1b4f72">DOFs: u = (u_x, u_y, u_z), θ = (θ_x, θ_y, θ_z)</text>
+  <text x="42" y="299" font-size="8.7" fill="#333">• Axial EA, Bending EI₁/EI₂, Torsion GJ</text>
+  <text x="42" y="313" font-size="8.7" fill="#333">• Shear κGA with selective reduced quad</text>
+  <text x="42" y="327" font-size="8.7" fill="#333">  (eliminates shear locking on slender beams)</text>
+  <text x="42" y="341" font-size="8.7" fill="#333">• Supports 3D frames, trusses, &amp; modal</text>
+  <text x="42" y="353" font-size="8.7" fill="#333">  eigenanalysis (exact polar inertia ρJ).</text>
+
+  <!-- ==================== PANEL 2: MINDLIN-REISSNER MITC4 SHELL ==================== -->
+  <rect x="318" y="44" width="286" height="328" rx="8" fill="#ffffff" stroke="#148f77" stroke-width="1.6" />
+  <rect x="318" y="44" width="286" height="26" rx="8" fill="#148f77" />
+  <text x="461" y="61" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#ffffff">2D/3D Mindlin–Reissner Shell (MITC4)</text>
+
+  <!-- Isometric quad4 shell patch -->
+  <polygon points="365,168 475,186 555,134 445,116" fill="#d1f2eb" stroke="#117864" stroke-width="2" />
+  <!-- Mid-edge tying points for MITC4 -->
+  <circle cx="420" cy="177" r="4.5" fill="#c0392b" />
+  <circle cx="515" cy="160" r="4.5" fill="#c0392b" />
+  <circle cx="500" cy="125" r="4.5" fill="#c0392b" />
+  <circle cx="405" cy="142" r="4.5" fill="#c0392b" />
+  <!-- Shell normal & drilling DOF -->
+  <line x1="460" y1="151" x2="460" y2="92" stroke="#2c3e50" stroke-width="2" marker-end="url(#arr4)" />
+  <text x="468" y="97" font-size="9.2" font-weight="bold" fill="#2c3e50">n (w, θ_z drill)</text>
+  <!-- Tilted normal -->
+  <line x1="460" y1="151" x2="486" y2="100" stroke="#c0392b" stroke-width="1.6" stroke-dasharray="4,2" />
+  <text x="492" y="108" font-size="8.8" fill="#c0392b">θ_x, θ_y</text>
+
+  <!-- MITC4 legend -->
+  <circle cx="348" cy="212" r="4.5" fill="#c0392b" />
+  <text x="358" y="216" font-size="9" font-weight="bold" fill="#922b21">MITC4 assumed-shear tying points</text>
+  <text x="348" y="231" font-size="8.6" fill="#333">Eliminates BOTH shear locking (t/L → 0)</text>
+  <text x="348" y="244" font-size="8.6" fill="#333">and w-hourglass modes on quad4 shells.</text>
+
+  <!-- Summary box -->
+  <rect x="330" y="268" width="262" height="92" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="340" y="284" font-size="9.2" font-weight="bold" fill="#117864">ShellForm (quad4 MITC4 / tri3):</text>
+  <text x="340" y="299" font-size="8.7" fill="#333">• Membrane D_m = E t / (1 − ν²)</text>
+  <text x="340" y="313" font-size="8.7" fill="#333">• Bending D_b = E t³ / [12(1 − ν²)]</text>
+  <text x="340" y="327" font-size="8.7" fill="#333">• Transverse shear D_s = (5/6) G t</text>
+  <text x="340" y="341" font-size="8.7" fill="#333">• Drilling stabilization θ_z for curved</text>
+  <text x="340" y="353" font-size="8.7" fill="#333">  3D folded plates &amp; domes.</text>
+
+  <!-- ==================== PANEL 3: CONTINUUM ELASTICITY & HYPERELASTICITY ==================== -->
+  <rect x="616" y="44" width="284" height="328" rx="8" fill="#ffffff" stroke="#7d3c98" stroke-width="1.6" />
+  <rect x="616" y="44" width="284" height="26" rx="8" fill="#7d3c98" />
+  <text x="758" y="61" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#ffffff">2D/3D Continuum Solids (elasticity.py)</text>
+
+  <!-- Undeformed vs finite-strain deformed block -->
+  <rect x="646" y="104" width="76" height="62" fill="#ebdef0" stroke="#7d3c98" stroke-width="1.6" stroke-dasharray="4,2" />
+  <text x="684" y="139" text-anchor="middle" font-size="9.5" fill="#5b2c6f">Ω₀ (X)</text>
+
+  <path d="M 728 134 L 774 134" fill="none" stroke="#2c3e50" stroke-width="1.8" marker-end="url(#arr4)" />
+  <text x="751" y="126" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#2c3e50">F = I + ∇u</text>
+
+  <path d="M 784 114 Q 824 94, 864 118 Q 876 150, 856 172 Q 814 166, 780 162 Z" fill="#d7bde2" stroke="#5b2c6f" stroke-width="2" />
+  <text x="824" y="142" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#4a235a">Ω (x)</text>
+  <text x="824" y="156" text-anchor="middle" font-size="8.5" fill="#4a235a">J = det(F) &gt; 0</text>
+
+  <!-- Three continuum forms list -->
+  <rect x="628" y="186" width="260" height="174" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="638" y="203" font-size="9.2" font-weight="bold" fill="#5b2c6f">1. LinearElasticityForm:</text>
+  <text x="638" y="216" font-size="8.6" fill="#333">   Small-strain Voigt C(E, ν): plane stress,</text>
+  <text x="638" y="228" font-size="8.6" fill="#333">   plane strain, and full 3D solids.</text>
+  <text x="638" y="246" font-size="9.2" font-weight="bold" fill="#5b2c6f">2. ThermoElasticityForm:</text>
+  <text x="638" y="259" font-size="8.6" fill="#333">   σ = C:(ε − αΔT I) with exact dE/dT,</text>
+  <text x="638" y="271" font-size="8.6" fill="#333">   dα/dT tangents &amp; plane-strain σ_zz.</text>
+  <text x="638" y="289" font-size="9.2" font-weight="bold" fill="#5b2c6f">3. NeoHookeanForm (Finite Strain):</text>
+  <text x="638" y="302" font-size="8.6" fill="#333">   P = μ(F − F⁻ᵀ) + λ ln(J) F⁻ᵀ (1st PK)</text>
+  <text x="638" y="314" font-size="8.6" fill="#333">   with exact 4th-order acoustic tangent.</text>
+  <text x="638" y="334" font-size="8.6" font-weight="bold" fill="#1e8449">HRZ / L² nodal stress &amp; von Mises recovery</text>
+  <text x="638" y="347" font-size="8.5" fill="#444">(preserves corner nodes on tri6/quad8/tet10).</text>
+</svg>

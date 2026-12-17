@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" width="920" height="470" font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+    </marker>
+    <marker id="arr2-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b03a2e" />
+    </marker>
+  </defs>
+
+  <rect width="920" height="470" rx="10" fill="rgba(255,255,255,0.75)" />
+
+  <text x="460" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#1a1a1a">
+    Fluid Dynamics &amp; Turbulence Architecture: Element Pairing, RANS Coupling &amp; Wall Regimes
+  </text>
+
+  <!-- ==================== TOP LEFT: ELEMENT PAIRING (Q1-Q1 vs Q2-Q1) ==================== -->
+  <rect x="20" y="42" width="420" height="170" rx="8" fill="#ffffff" stroke="#2874a6" stroke-width="1.6" />
+  <rect x="20" y="42" width="420" height="25" rx="8" fill="#2874a6" />
+  <text x="230" y="59" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Incompressible Velocity–Pressure Discretization Choices
+  </text>
+
+  <!-- Q1-Q1 element drawing -->
+  <rect x="44" y="88" width="76" height="76" fill="#d6eaf8" stroke="#1f618d" stroke-width="1.8" />
+  <circle cx="44" cy="88" r="5" fill="#1f618d" /><circle cx="120" cy="88" r="5" fill="#1f618d" />
+  <circle cx="44" cy="164" r="5" fill="#1f618d" /><circle cx="120" cy="164" r="5" fill="#1f618d" />
+  <circle cx="44" cy="88" r="2.2" fill="#f39c12" /><circle cx="120" cy="88" r="2.2" fill="#f39c12" />
+  <circle cx="44" cy="164" r="2.2" fill="#f39c12" /><circle cx="120" cy="164" r="2.2" fill="#f39c12" />
+  <text x="82" y="180" text-anchor="middle" font-size="10" font-weight="bold" fill="#1f618d">Q1–Q1 (hex8/quad4)</text>
+  <text x="82" y="193" text-anchor="middle" font-size="8.8" fill="#333">SUPG + PSPG + LSIC</text>
+  <text x="82" y="204" text-anchor="middle" font-size="8.5" fill="#555">Best for 3D RANS/LES</text>
+
+  <!-- Q2-Q1 Taylor-Hood element drawing -->
+  <rect x="242" y="88" width="76" height="76" fill="#e8f8f5" stroke="#148f77" stroke-width="1.8" />
+  <!-- Corners: both v (blue) and p (orange) -->
+  <circle cx="242" cy="88" r="5.5" fill="#148f77" /><circle cx="318" cy="88" r="5.5" fill="#148f77" />
+  <circle cx="242" cy="164" r="5.5" fill="#148f77" /><circle cx="318" cy="164" r="5.5" fill="#148f77" />
+  <circle cx="242" cy="88" r="2.4" fill="#f39c12" /><circle cx="318" cy="88" r="2.4" fill="#f39c12" />
+  <circle cx="242" cy="164" r="2.4" fill="#f39c12" /><circle cx="318" cy="164" r="2.4" fill="#f39c12" />
+  <!-- Mid-edge + center: v only -->
+  <circle cx="280" cy="88" r="4" fill="#148f77" /><circle cx="280" cy="164" r="4" fill="#148f77" />
+  <circle cx="242" cy="126" r="4" fill="#148f77" /><circle cx="318" cy="126" r="4" fill="#148f77" />
+  <circle cx="280" cy="126" r="4" fill="#148f77" />
+  <text x="280" y="180" text-anchor="middle" font-size="10" font-weight="bold" fill="#117864">Q2–Q1 Taylor–Hood</text>
+  <text x="280" y="193" text-anchor="middle" font-size="8.8" fill="#333">Field("p", 1, order=1)</text>
+  <text x="280" y="204" text-anchor="middle" font-size="8.5" fill="#555">LBB inf-sup (PSPG=0, LSA)</text>
+
+  <!-- Legend dots -->
+  <circle cx="152" cy="108" r="4.5" fill="#1f618d" />
+  <text x="162" y="112" font-size="9" fill="#222">Velocity v</text>
+  <circle cx="152" cy="126" r="3" fill="#f39c12" />
+  <text x="162" y="130" font-size="9" fill="#222">Pressure p</text>
+  <text x="342" y="108" font-size="8.8" fill="#222">Supported:</text>
+  <text x="342" y="122" font-size="8.8" fill="#333">• P2–P1 (tri6)</text>
+  <text x="342" y="135" font-size="8.8" fill="#333">• Q2–Q1 (quad8/9)</text>
+  <text x="342" y="148" font-size="8.8" fill="#333">• tet10–tet4</text>
+  <text x="342" y="161" font-size="8.8" fill="#333">• hex20/27–hex8</text>
+
+  <!-- ==================== TOP RIGHT: RANS / LES / SST-CC COUPLING LOOP ==================== -->
+  <rect x="460" y="42" width="440" height="170" rx="8" fill="#ffffff" stroke="#7d3c98" stroke-width="1.6" />
+  <rect x="460" y="42" width="440" height="25" rx="8" fill="#7d3c98" />
+  <text x="680" y="59" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Coupled RANS &amp; Segregated Solution Loop (μ_eff = μ + μ_t)
+  </text>
+
+  <rect x="476" y="80" width="175" height="72" rx="6" fill="#ebf5fb" stroke="#2874a6" stroke-width="1.4" />
+  <text x="563" y="96" text-anchor="middle" font-size="10" font-weight="bold" fill="#1b4f72">RANSNavierStokesForm</text>
+  <text x="563" y="111" text-anchor="middle" font-size="9" fill="#222">Solves (v, p) with μ_eff = μ + μ_t</text>
+  <text x="563" y="125" text-anchor="middle" font-size="8.8" fill="#333">+ exact K_{v,turb} tangents</text>
+  <text x="563" y="139" text-anchor="middle" font-size="8.8" fill="#333">+ TurbulentWallLawBCForm</text>
+
+  <rect x="708" y="80" width="176" height="72" rx="6" fill="#f5eef8" stroke="#7d3c98" stroke-width="1.4" />
+  <text x="796" y="96" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b2c6f">Turbulence Transport</text>
+  <text x="796" y="111" text-anchor="middle" font-size="9" fill="#222">• SpalartAllmarasForm (ν̃)</text>
+  <text x="796" y="125" text-anchor="middle" font-size="9" fill="#222">• KOmegaSSTForm (k, ω / ln ω)</text>
+  <text x="796" y="139" text-anchor="middle" font-size="8.8" fill="#b03a2e" font-weight="bold">+ SST-CC (L² proj. DS/Dt)</text>
+
+  <!-- Coupling arrows -->
+  <path d="M 651 102 L 705 102" fill="none" stroke="#2c3e50" stroke-width="1.8" marker-end="url(#arr2)" />
+  <text x="678" y="96" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#2c3e50">v, ∇v</text>
+  <path d="M 708 134 L 654 134" fill="none" stroke="#b03a2e" stroke-width="1.8" marker-end="url(#arr2-r)" />
+  <text x="678" y="148" text-anchor="middle" font-size="8.8" font-weight="bold" fill="#b03a2e">μ_t(ν̃ or k,ω)</text>
+
+  <rect x="476" y="164" width="408" height="36" rx="5" fill="#fef9e7" stroke="#b7950b" stroke-width="1.2" />
+  <text x="680" y="179" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#7d6608">
+    SegregatedCoupledSolver: [("v","p"), ("k","omega")] + pseudo-time M/Δt_p + active_fields skipping
+  </text>
+  <text x="680" y="193" text-anchor="middle" font-size="8.7" fill="#555">
+    Algebraic LES (Smagorinsky / WALE / Vreman) embeds μ_sgs directly inside LESNavierStokesForm (no extra PDE)
+  </text>
+
+  <!-- ==================== BOTTOM: NEAR-WALL LAW OF THE WALL REGIME CHART ==================== -->
+  <rect x="20" y="230" width="880" height="222" rx="8" fill="#ffffff" stroke="#2c3e50" stroke-width="1.6" />
+  <text x="460" y="250" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#1a1a1a">
+    Near-Wall Boundary-Layer Regimes &amp; Reichardt Smooth All-y⁺ Wall Law (TurbulentWallLawBCForm)
+  </text>
+
+  <!-- Regime background bands (x: 90 to 620 maps log10(y+) from 0 [y+=1] to 3 [y+=1000]) -->
+  <!-- y+=1..5: log10=0..0.70 -> x=90..213 -->
+  <rect x="90" y="264" width="123" height="142" fill="#eaf2f8" />
+  <!-- y+=5..30: log10=0.70..1.48 -> x=213..351 -->
+  <rect x="213" y="264" width="138" height="142" fill="#fef9e7" />
+  <!-- y+=30..500: log10=1.48..2.70 -> x=351..566 -->
+  <rect x="351" y="264" width="215" height="142" fill="#eafaf1" />
+  <!-- y+=500..1000: x=566..620 -->
+  <rect x="566" y="264" width="54" height="142" fill="#f4ecf7" />
+
+  <!-- Axes -->
+  <line x1="90" y1="406" x2="625" y2="406" stroke="#222" stroke-width="1.5" />
+  <line x1="90" y1="264" x2="90" y2="406" stroke="#222" stroke-width="1.5" />
+
+  <!-- Gridlines & X ticks (1, 10, 100, 1000) -->
+  <line x1="267" y1="264" x2="267" y2="406" stroke="#ccc" stroke-width="1" stroke-dasharray="3,3" />
+  <line x1="443" y1="264" x2="443" y2="406" stroke="#ccc" stroke-width="1" stroke-dasharray="3,3" />
+  <line x1="620" y1="264" x2="620" y2="406" stroke="#ccc" stroke-width="1" stroke-dasharray="3,3" />
+  <text x="90" y="421" text-anchor="middle" font-size="9.5" fill="#222">1</text>
+  <text x="213" y="421" text-anchor="middle" font-size="9" fill="#555">5</text>
+  <text x="267" y="421" text-anchor="middle" font-size="9.5" fill="#222">10</text>
+  <text x="351" y="421" text-anchor="middle" font-size="9" fill="#555">30</text>
+  <text x="443" y="421" text-anchor="middle" font-size="9.5" fill="#222">100</text>
+  <text x="620" y="421" text-anchor="middle" font-size="9.5" fill="#222">1000</text>
+  <text x="355" y="438" text-anchor="middle" font-size="10.2" font-weight="bold" fill="#222">Dimensionless Wall Distance y⁺ = u_τ y / ν (log scale)</text>
+
+  <!-- Y ticks (0, 10, 20, 25 -> y=406 down to 264, 5.68 px per unit) -->
+  <text x="82" y="409" text-anchor="end" font-size="9.2" fill="#222">0</text>
+  <text x="82" y="352" text-anchor="end" font-size="9.2" fill="#222">10</text>
+  <text x="82" y="295" text-anchor="end" font-size="9.2" fill="#222">20</text>
+  <text x="48" y="335" text-anchor="middle" font-size="10.2" font-weight="bold" fill="#222" transform="rotate(-90 48 335)">u⁺ = u / u_τ</text>
+
+  <!-- Dashed asymptote u+ = y+ -->
+  <path d="M 90 400 Q 175 390 213 378 Q 245 358 267 349 Q 290 326 305 268" fill="none" stroke="#2874a6" stroke-width="1.3" stroke-dasharray="5,3" />
+  <text x="276" y="280" font-size="8.8" fill="#2874a6">u⁺ = y⁺</text>
+
+  <!-- Dashed log-law asymptote u+ = (1/0.41) ln(y+) + 5.0 -->
+  <line x1="267" y1="346" x2="620" y2="282" stroke="#1e8449" stroke-width="1.3" stroke-dasharray="5,3" />
+  <text x="480" y="282" font-size="8.8" fill="#1e8449">u⁺ = (1/κ) ln(y⁺) + 5.0</text>
+
+  <!-- Reichardt C^infinity composite curve -->
+  <path d="M 90 400 C 165 394, 213 379, 267 355 C 315 335, 351 329, 443 313 C 520 299, 575 290, 620 282" fill="none" stroke="#c0392b" stroke-width="2.6" />
+
+  <!-- Band labels -->
+  <text x="151" y="278" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#1b4f72">Viscous Sublayer</text>
+  <text x="151" y="291" text-anchor="middle" font-size="8.5" fill="#1b4f72">(y⁺ &lt; 5)</text>
+  <text x="282" y="295" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#7d6608">Buffer Layer</text>
+  <text x="282" y="307" text-anchor="middle" font-size="8.5" fill="#7d6608">(5 &lt; y⁺ &lt; 30)</text>
+  <text x="458" y="352" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#145a32">Log-Law Region (30 &lt; y⁺ &lt; 300)</text>
+  <text x="458" y="365" text-anchor="middle" font-size="8.5" fill="#145a32">SST F₁ ≈ 1 (k–ω) near wall → F₁ → 0 (k–ε) in core</text>
+
+  <!-- Right-side practical guide box -->
+  <rect x="642" y="264" width="244" height="172" rx="6" fill="#f8f9f9" stroke="#abb2b9" stroke-width="1.2" />
+  <text x="764" y="282" text-anchor="middle" font-size="10" font-weight="bold" fill="#1a1a1a">AWKT Wall-Treatment Guide</text>
+  <line x1="654" y1="289" x2="874" y2="289" stroke="#d5d8dc" stroke-width="1" />
+  <text x="652" y="305" font-size="9" font-weight="bold" fill="#1b4f72">1. Wall-Resolved (y₁⁺ ≤ 1):</text>
+  <text x="652" y="318" font-size="8.7" fill="#333">No-slip DirichletBC(v=0), k=0,</text>
+  <text x="652" y="330" font-size="8.7" fill="#333">ω_w = 60ν/(β₁ d₁²) or ν̃=0.</text>
+  <text x="652" y="348" font-size="9" font-weight="bold" fill="#c0392b">2. Reichardt Wall Law (all-y⁺):</text>
+  <text x="652" y="361" font-size="8.7" fill="#333">TurbulentWallLawBCForm(y_wall,</text>
+  <text x="652" y="373" font-size="8.7" fill="#333">wall_velocity=...) + wall_offset=y_wall</text>
+  <text x="652" y="385" font-size="8.7" fill="#333">on make_wall_distance_callable().</text>
+  <text x="652" y="403" font-size="9" font-weight="bold" fill="#5b2c6f">3. Rotating / Curved Flows:</text>
+  <text x="652" y="416" font-size="8.7" fill="#333">Enable log_omega=True and</text>
+  <text x="652" y="428" font-size="8.7" fill="#333">curvature_correction=True (SST-CC).</text>
+</svg>

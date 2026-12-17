@@ -4,6 +4,8 @@ AWKT separates **geometry**, **field discretization**, **material properties**, 
 
 It is **multiplatform** (Windows, Linux, and macOS wherever Python `>= 3.10` is available) and **script/command-line oriented**: simulations are written as Python scripts in any syntax-highlighted editor (**VS Code**, **Spyder**, **Notepad++** + terminal, etc.) and run from the shell.
 
+![AWKT End-to-End Finite-Element Pipeline & Monolithic Multiphysics Architecture](./assets/01_architecture_pipeline.svg)
+
 ---
 
 ## 1. Geometry & Reference Elements (`awkt.mesh`)

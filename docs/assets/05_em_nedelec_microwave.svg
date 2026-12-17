@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" font-family="DejaVu Sans, Arial, sans-serif">
+  <defs>
+    <marker id="arr5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2c3e50" />
+    </marker>
+    <marker id="arr5-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c0392b" />
+    </marker>
+    <marker id="arr5-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1f618d" />
+    </marker>
+  </defs>
+
+  <rect width="920" height="380" rx="10" fill="rgba(255,255,255,0.75)" />
+
+  <text x="460" y="26" text-anchor="middle" font-size="16" font-weight="bold" fill="#1a1a1a">
+    Electromagnetics &amp; Microwaves: Nédélec H(curl) Edge Elements &amp; Coupled Heating
+  </text>
+
+  <!-- ==================== LEFT: NEDELEC EDGE ELEMENT (TET4) ==================== -->
+  <rect x="20" y="44" width="380" height="318" rx="8" fill="#ffffff" stroke="#2874a6" stroke-width="1.6" />
+  <rect x="20" y="44" width="380" height="26" rx="8" fill="#2874a6" />
+  <text x="210" y="61" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Curl-Conforming Nédélec Edge Element (tet4 / tri3)
+  </text>
+
+  <!-- Tetrahedron vertices: v0(105,215), v1(265,230), v2(315,155), v3(195,95) -->
+  <!-- Back hidden edge v0-v2 -->
+  <line x1="105" y1="215" x2="315" y2="155" stroke="#85c1e9" stroke-width="1.6" stroke-dasharray="5,3" />
+  <!-- Front faces fill -->
+  <polygon points="105,215 265,230 195,95" fill="#d6eaf8" fill-opacity="1" stroke="#1f618d" stroke-width="1.8" />
+  <polygon points="265,230 315,155 195,95" fill="#aed6f1" fill-opacity="1" stroke="#1f618d" stroke-width="1.8" />
+
+  <!-- Directed edge DOFs (red arrows along edges) -->
+  <line x1="145" y1="219" x2="225" y2="226" stroke="#c0392b" stroke-width="2.4" marker-end="url(#arr5-r)" />
+  <text x="185" y="244" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#c0392b">e₀₁ = ∫ E·dl</text>
+
+  <line x1="278" y1="210" x2="303" y2="173" stroke="#c0392b" stroke-width="2.4" marker-end="url(#arr5-r)" />
+  <text x="325" y="200" font-size="9.2" font-weight="bold" fill="#c0392b">e₁₂</text>
+
+  <line x1="130" y1="182" x2="172" y2="126" stroke="#c0392b" stroke-width="2.4" marker-end="url(#arr5-r)" />
+  <text x="122" y="148" font-size="9.2" font-weight="bold" fill="#c0392b">e₀₃</text>
+
+  <line x1="244" y1="190" x2="212" y2="128" stroke="#c0392b" stroke-width="2.4" marker-end="url(#arr5-r)" />
+  <text x="242" y="160" font-size="9.2" font-weight="bold" fill="#c0392b">e₁₃</text>
+
+  <line x1="286" y1="140" x2="225" y2="110" stroke="#c0392b" stroke-width="2.4" marker-end="url(#arr5-r)" />
+  <text x="275" y="114" font-size="9.2" font-weight="bold" fill="#c0392b">e₂₃</text>
+
+  <!-- Vertex dots -->
+  <circle cx="105" cy="215" r="4" fill="#1b4f72" /><text x="90" y="220" font-size="9" fill="#1b4f72">0</text>
+  <circle cx="265" cy="230" r="4" fill="#1b4f72" /><text x="270" y="242" font-size="9" fill="#1b4f72">1</text>
+  <circle cx="315" cy="155" r="4" fill="#1b4f72" /><text x="322" y="158" font-size="9" fill="#1b4f72">2</text>
+  <circle cx="195" cy="95" r="4" fill="#1b4f72" /><text x="195" y="88" text-anchor="middle" font-size="9" fill="#1b4f72">3</text>
+
+  <!-- Explanation box -->
+  <rect x="34" y="256" width="352" height="94" rx="5" fill="#f8f9f9" stroke="#bdc3c7" stroke-width="1" />
+  <text x="44" y="272" font-size="9.3" font-weight="bold" fill="#1b4f72">Whitney 1-Form Basis: W_ij = λ_i ∇λ_j − λ_j ∇λ_i</text>
+  <text x="44" y="287" font-size="8.7" fill="#333">• Field("E", 1, location="edge") assigns 1 tangential DOF/edge.</text>
+  <text x="44" y="301" font-size="8.7" fill="#333">• Enforces tangential E continuity across dielectric interfaces</text>
+  <text x="44" y="314" font-size="8.7" fill="#333">  while allowing normal E jumps (ε₁ E₁·n = ε₂ E₂·n).</text>
+  <text x="44" y="328" font-size="8.7" fill="#145a32" font-weight="bold">• Eliminates spurious curl-free eigenmodes in 3D Maxwell &amp;</text>
+  <text x="44" y="341" font-size="8.7" fill="#145a32" font-weight="bold">  magnetostatics (VectorPotential3DForm).</text>
+
+  <!-- ==================== RIGHT: REAL 2N MAXWELL + MICROWAVE HEATING ==================== -->
+  <rect x="420" y="44" width="480" height="318" rx="8" fill="#ffffff" stroke="#7d3c98" stroke-width="1.6" />
+  <rect x="420" y="44" width="480" height="26" rx="8" fill="#7d3c98" />
+  <text x="660" y="61" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">
+    Time-Harmonic 3D Maxwell (Real 2n Form) &amp; Coupled Microwave Heating
+  </text>
+
+  <!-- Real 2n block system box -->
+  <rect x="438" y="84" width="444" height="122" rx="6" fill="#f5eef8" stroke="#7d3c98" stroke-width="1.4" />
+  <text x="660" y="101" text-anchor="middle" font-size="10" font-weight="bold" fill="#5b2c6f">
+    TimeHarmonicMaxwellForm: ∇×(μ_r⁻¹ ∇×E) − k₀² (ε' − j ε″_eff) E = 0
+  </text>
+
+  <!-- 2x2 real block matrix -->
+  <rect x="454" y="114" width="78" height="34" fill="#d7bde2" stroke="#5b2c6f" stroke-width="1.2" />
+  <text x="493" y="135" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#4a235a">C − k₀²ε' M</text>
+  <rect x="532" y="114" width="74" height="34" fill="#ebdef0" stroke="#5b2c6f" stroke-width="1.2" />
+  <text x="569" y="135" text-anchor="middle" font-size="9.2" fill="#4a235a">−k₀²ε″ M</text>
+  <rect x="454" y="148" width="78" height="34" fill="#ebdef0" stroke="#5b2c6f" stroke-width="1.2" />
+  <text x="493" y="169" text-anchor="middle" font-size="9.2" fill="#4a235a">+k₀²ε″ M</text>
+  <rect x="532" y="148" width="74" height="34" fill="#d7bde2" stroke="#5b2c6f" stroke-width="1.2" />
+  <text x="569" y="169" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#4a235a">C − k₀²ε' M</text>
+
+  <text x="622" y="128" font-size="9.2" font-weight="bold" fill="#2c3e50">Real 2n fields: (E_re, E_im)</text>
+  <text x="622" y="143" font-size="8.7" fill="#333">• Works on standard real SciPy/PETSc</text>
+  <text x="622" y="157" font-size="8.7" fill="#333">• PEC walls: DirichletBC(E_re=0, E_im=0)</text>
+  <text x="622" y="171" font-size="8.7" fill="#333">• Waveguide excitation: MicrowavePortBCForm</text>
+  <text x="622" y="185" font-size="8.7" fill="#333">• Open outlet: AbsorbingBCForm (1st-order ABC)</text>
+
+  <!-- Coupling arrow down to thermal -->
+  <line x1="660" y1="206" x2="660" y2="246" stroke="#c0392b" stroke-width="2.2" marker-end="url(#arr5-r)" />
+  <rect x="530" y="213" width="260" height="22" rx="4" fill="#ffffff" stroke="#e6b0aa" stroke-width="1" />
+  <text x="660" y="228" text-anchor="middle" font-size="9.2" font-weight="bold" fill="#c0392b">
+    Q_mw = ½ (ω ε₀ ε″ + σ_e) (|E_re|² + |E_im|²)
+  </text>
+
+  <!-- Thermal response box -->
+  <rect x="438" y="248" width="444" height="102" rx="6" fill="#fdedec" stroke="#c0392b" stroke-width="1.4" />
+  <text x="660" y="266" text-anchor="middle" font-size="10" font-weight="bold" fill="#922b21">
+    Thermal &amp; Multiphysics Coupling (DiffusionForm / JouleHeatingForm)
+  </text>
+  <text x="452" y="284" font-size="9" fill="#222">• <tspan font-weight="bold">Microwave heating:</tspan> compute_microwave_heating() feeds Q_mw into DiffusionForm(T).</text>
+  <text x="452" y="300" font-size="9" fill="#222">• <tspan font-weight="bold">DC Joule heating:</tspan> ElectrostaticsForm(V) + JouleHeatingForm (Q = σ|∇V|²).</text>
+  <text x="452" y="316" font-size="9" fill="#222">• <tspan font-weight="bold">Magnetostatics:</tspan> 2D Magnetostatics2DForm(A_z) &amp; 3D VectorPotential3DForm(A)</text>
+  <text x="452" y="331" font-size="9" fill="#222">  with permanent magnets (remanence M) + coils (J_z) → B = ∇×A recovery.</text>
+</svg>

@@ -2,6 +2,8 @@
 
 Fluid solvers in AWKT share a single stabilized finite-element foundation—equal-order continuous `H¹` `(v, p)` elements with **SUPG, PSPG, and LSIC** stabilization ([*Brooks & Hughes, 1982*](./references.md#brooks-and-hughes-1982); [*Tezduyar et al., 1992*](./references.md#tezduyar-mittal-ray-and-shih-1992))—covering inviscid Euler, incompressible laminar Navier–Stokes (validated against benchmarks such as [*Kovasznay, 1948*](./references.md#kovasznay-1948)), rotating-frame MRF, generalized Newtonian rheology, DG0 2nd-order tensor transport, linearized hydrodynamic stability analysis (LSA), and **LES / RANS turbulence modeling**.
 
+![Fluid Dynamics & Turbulence Architecture: Element Pairing, RANS Coupling & Wall Regimes](./assets/02_fluid_turbulence_map.svg)
+
 ---
 
 ## How Fluid Models Stack in an AWKT Script (Hierarchy)

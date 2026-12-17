@@ -2,6 +2,8 @@
 
 AWKT supports scalar-potential electrostatics, coupled DC Joule heating, 2D and 3D magnetostatics (coils, permanent magnets, and nonlinear saturating steel `B–H` curves), 2D waveguide cutoff modes, and 3D time-harmonic lossy RF/microwave heating using Nédélec `H(curl)` Whitney edge elements.
 
+![Electromagnetics & Microwaves: Nédélec H(curl) Edge Elements & Coupled Heating](./assets/05_em_nedelec_microwave.svg)
+
 ---
 
 ## How EM & Microwave Modules Stack in an AWKT Script (Hierarchy)
