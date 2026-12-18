@@ -126,3 +126,84 @@ def test_mesh_correlation_rejects_mismatched_geometries(tmp_path: Path) -> None:
     geom_3d = make_unit_cube_mesh(3, 3, 3, cell_type="hex8")
     with pytest.raises(ValueError, match="Incompatible spatial dimensions"):
         validate_mesh_correlation(geom_3d.coords, geom_base.coords)
+
+
+def test_initialize_vector_smooth_bc_blending() -> None:
+    """bc_blend_radius smoothly transitions interior initial values into new Dirichlet BCs."""
+    from awkt.dof import DirichletBC
+
+    geom = make_unit_square_mesh(10, 10, cell_type="quad4")
+    dm = DOFManager(geom, [Field("T", 1)])
+    bcs = [DirichletBC("T", boundaries=("bottom",), value=100.0)]
+
+    u0 = dm.initialize_vector({"T": 0.0}, bcs=bcs, bc_blend_radius=0.1)
+    t_vals = dm.extract_field(u0, "T")
+    y = geom.coords[:, 1]
+
+    # Exact BC value on bottom wall y == 0
+    np.testing.assert_allclose(t_vals[y < 1e-12], 100.0, atol=1e-12)
+    # Smooth exponential decay 100 * exp(-y / 0.1) in interior
+    np.testing.assert_allclose(t_vals, 100.0 * np.exp(-y / 0.1), rtol=1e-10, atol=1e-10)
+
+
+def test_segregated_per_group_backends_and_adaptive_damping() -> None:
+    """Verify per-group backends, validation, warmup_iters, relaxation_ramp_iters, and adaptive_relaxation."""
+    from awkt.assembly import Assembler
+    from awkt.dof import DirichletBC
+    from awkt.materials import MaterialDB
+    from awkt.solvers import SciPyBackend, SegregatedCoupledSolver
+    from awkt.weak_forms import DiffusionForm
+
+    geom = make_unit_square_mesh(4, 4, cell_type="quad4")
+    dm = DOFManager(geom, [Field("u", 1), Field("w", 1)])
+    mdb = MaterialDB()
+    mdb.define_material("m1", k=lambda u: 1.0 + 0.2 * u ** 2, rho=1.0, cp=1.0)
+    mdb.define_material("m2", k=lambda w: 1.0 + 0.1 * w ** 2, rho=1.0, cp=1.0)
+    wf1 = DiffusionForm("u", domains=("domain",), name="diff_u")
+    wf2 = DiffusionForm("w", domains=("domain",), name="diff_w")
+    mdb.assign("domain", wf1, "m1")
+    mdb.assign("domain", wf2, "m2")
+    asm = Assembler(geom, dm, mdb, [wf1, wf2])
+
+    # Length mismatch in backends must raise ValueError
+    with pytest.raises(ValueError, match="Length of backends"):
+        SegregatedCoupledSolver(asm, [("u",), ("w",)], backends=[SciPyBackend()])
+
+    # Track calls to verify distinct per-group backends are invoked
+    calls = {"u": 0, "w": 0}
+
+    class _CountingBackend(SciPyBackend):
+        def __init__(self, tag: str, method: str = "spsolve") -> None:
+            super().__init__(method=method)
+            self.tag = tag
+
+        def solve_linear(self, A, b):
+            calls[self.tag] += 1
+            return super().solve_linear(A, b)
+
+    bcs = [
+        DirichletBC("u", boundaries=("left",), value=0.0),
+        DirichletBC("u", boundaries=("right",), value=1.0),
+        DirichletBC("w", boundaries=("bottom",), value=0.0),
+        DirichletBC("w", boundaries=("top",), value=1.0),
+    ]
+    solver = SegregatedCoupledSolver(
+        asm,
+        field_groups=[("u",), ("w",)],
+        backends=[_CountingBackend("u", "spsolve"), _CountingBackend("w", "gmres")],
+        relaxations=(0.8, 0.8),
+        pseudo_dts=(0.5, 0.5),
+        adaptive_relaxation=True,
+        relaxation_ramp_iters=2,
+        warmup_groups=(0,),
+        warmup_iters=2,
+        max_iter=25,
+        rtol=1e-6,
+        atol=1e-9,
+        verbose=False,
+    )
+    sol = solver.solve(bcs=bcs)
+    assert solver.last_info is not None and solver.last_info.converged
+    assert calls["u"] >= 3  # 2 warmups + >=1 coupled sweep
+    assert calls["w"] >= 1
+    assert np.all(np.isfinite(sol))

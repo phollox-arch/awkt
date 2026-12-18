@@ -154,8 +154,10 @@ Implements the **Shear-Stress Transport (SST)** model ([*Menter, 1994*](./refere
 
 ### Segregated Solver & Postprocessing (`SegregatedCoupledSolver`, `evaluate_turbulence_eddy_viscosity`)
 
-- **`SegregatedCoupledSolver(assembler, field_groups, relaxations=..., pseudo_dts=..., inner_iters=..., field_bounds=...)`**: Iterates outer block Gauss–Seidel Newton steps over `field_groups` (e.g. `[("v", "p"), ("nu_tilde",)]` or `[("v", "p"), ("k",), ("omega",)]`) sharing one monolithic `Assembler`:
+- **`SegregatedCoupledSolver(assembler, field_groups, backends=..., relaxations=..., pseudo_dts=..., inner_iters=..., field_bounds=..., adaptive_relaxation=..., relaxation_ramp_iters=..., warmup_groups=..., warmup_iters=...)`**: Iterates outer block Gauss–Seidel Newton steps over `field_groups` (e.g. `[("v", "p"), ("nu_tilde",)]` or `[("v", "p"), ("k",), ("omega",)]`) sharing one monolithic `Assembler`:
+  - `backends`: Optional per-group linear backends matching `field_groups` (e.g., iterative `PETScBackend(ksp_type="gmres", pc_type="asm")` for `("v", "p")` paired with direct `PETScBackend(ksp_type="preonly", pc_type="lu")` for stiff wall-resolved scalar `("k",)` and `("omega",)` blocks).
   - `pseudo_dts` adds `(1 / Δt_p) M` to each block matrix, keeping `(k)` and `(ω)` M-matrices diagonally dominant when `-∂P_k/∂k < 0`.
+  - `adaptive_relaxation=True`, `relaxation_ramp_iters`, and `warmup_groups`/`warmup_iters` automatically damp warm-start/BC-transition overshoots via residual backtracking, pseudo-time halving on linear-solve failure, relaxation ramping, and frozen-field warm-up sweeps.
   - `field_bounds` enforces positivity (e.g. `{"k": (1e-8, None), "omega": (1e-2, None)}`) between sweeps.
   - Commonly used as a fast startup before switching to `NewtonRaphsonSolver(..., line_search=True)` for quadratic polish.
 - **`evaluate_turbulence_eddy_viscosity(model, geometry, dof_manager, solution, rho=..., mu=...)`**: Returns nodal `"eddy_viscosity"` (`μ_t`) and `"viscosity_ratio"` (`μ_t / μ`) dictionaries ready for `write_vtu`.

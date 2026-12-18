@@ -622,6 +622,8 @@ class DOFManager:
         source_file=None,
         field_map=None,
         transforms=None,
+        bcs=None,
+        bc_blend_radius: float = 0.0,
         time: float = 0.0,
         k_neighbors: int = 4,
         validate_meshes: bool = True,
@@ -632,7 +634,8 @@ class DOFManager:
         """Build an initial DOF vector ``u0`` from constants, callables, and/or a VTU file.
 
         Delegates to :func:`awkt.io.field_transfer.build_initial_solution`, validating
-        geometric mesh correlation whenever interpolating from a saved solution file.
+        geometric mesh correlation whenever interpolating from a saved solution file
+        and optionally blending the interior smoothly into target ``bcs``.
         """
         from awkt.io.field_transfer import build_initial_solution
 
@@ -642,6 +645,8 @@ class DOFManager:
             source_file=source_file,
             field_map=field_map,
             transforms=transforms,
+            bcs=bcs,
+            bc_blend_radius=bc_blend_radius,
             time=time,
             k_neighbors=k_neighbors,
             validate_meshes=validate_meshes,

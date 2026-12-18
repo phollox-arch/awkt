@@ -308,6 +308,8 @@ def build_initial_solution(
     source_file: Optional[Union[str, Path]] = None,
     field_map: Optional[Mapping[str, str]] = None,
     transforms: Optional[Mapping[str, Callable[[NDArray[np.float64]], NDArray[np.float64]]]] = None,
+    bcs: Optional[Sequence[Any]] = None,
+    bc_blend_radius: float = 0.0,
     time: float = 0.0,
     k_neighbors: int = 4,
     validate_meshes: bool = True,
@@ -430,5 +432,39 @@ def build_initial_solution(
             if transforms and fname in transforms:
                 vals = np.asarray(transforms[fname](vals), dtype=np.float64)
             dof_manager.insert_field(u0, fname, vals)
+
+    # Optional automatic Dirichlet enforcement & smooth boundary-layer blending
+    # (prevents sharp step-shocks when warm-starting across different BC types, e.g. wall-law -> no-slip)
+    if bcs:
+        if bc_blend_radius < 0.0:
+            raise ValueError(f"bc_blend_radius must be >= 0.0, got {bc_blend_radius}.")
+        d_dofs, d_vals, _ = dof_manager.collect_dirichlet(bcs, time=time)
+        if d_dofs.size > 0:
+            if bc_blend_radius > 0.0:
+                dof_to_val = {int(d): float(v) for d, v in zip(d_dofs, d_vals)}
+                for fname, fld in dof_manager.fields.items():
+                    if fld.location != "nodal":
+                        continue
+                    table = dof_manager.node_dofs[fname]
+                    for comp in range(fld.n_components):
+                        col = table[:, comp]
+                        bc_node_ids = [
+                            nid for nid, gd in enumerate(col) if gd >= 0 and int(gd) in dof_to_val
+                        ]
+                        if not bc_node_ids:
+                            continue
+                        bc_nodes = np.asarray(bc_node_ids, dtype=np.int64)
+                        bc_vals = np.array([dof_to_val[int(col[nid])] for nid in bc_nodes], dtype=np.float64)
+                        tree_bc = cKDTree(dst_coords[bc_nodes])
+                        dists, nearest = tree_bc.query(dst_coords, k=1)
+                        blend = 1.0 - np.exp(-dists / bc_blend_radius)
+                        valid_mask = col >= 0
+                        gd_valid = col[valid_mask]
+                        u0[gd_valid] = (
+                            blend[valid_mask] * u0[gd_valid]
+                            + (1.0 - blend[valid_mask]) * bc_vals[nearest[valid_mask]]
+                        )
+            # Enforce exact Dirichlet values on boundary DOFs
+            u0[d_dofs] = d_vals
 
     return u0
