@@ -614,3 +614,38 @@ class DOFManager:
         is_fixed[d_dofs] = True
         free_dofs = np.flatnonzero(~is_fixed).astype(np.int64)
         return d_dofs, d_vals, free_dofs
+
+    def initialize_vector(
+        self,
+        initial_values=None,
+        *,
+        source_file=None,
+        field_map=None,
+        transforms=None,
+        time: float = 0.0,
+        k_neighbors: int = 4,
+        validate_meshes: bool = True,
+        max_bbox_rel_diff: float = 0.05,
+        max_hausdorff_rel: float = 0.10,
+        max_outside_frac: float = 0.05,
+    ) -> NDArray[np.float64]:
+        """Build an initial DOF vector ``u0`` from constants, callables, and/or a VTU file.
+
+        Delegates to :func:`awkt.io.field_transfer.build_initial_solution`, validating
+        geometric mesh correlation whenever interpolating from a saved solution file.
+        """
+        from awkt.io.field_transfer import build_initial_solution
+
+        return build_initial_solution(
+            self,
+            initial_values=initial_values,
+            source_file=source_file,
+            field_map=field_map,
+            transforms=transforms,
+            time=time,
+            k_neighbors=k_neighbors,
+            validate_meshes=validate_meshes,
+            max_bbox_rel_diff=max_bbox_rel_diff,
+            max_hausdorff_rel=max_hausdorff_rel,
+            max_outside_frac=max_outside_frac,
+        )

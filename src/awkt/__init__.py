@@ -22,7 +22,16 @@ from awkt.dof import (
     flat_to_tensor,
     tensor_to_flat,
 )
-from awkt.io import read_gmsh, write_pvd, write_vtu
+from awkt.io import (
+    MeshCorrelationReport,
+    build_initial_solution,
+    interpolate_field_between_meshes,
+    read_gmsh,
+    read_vtu_fields,
+    validate_mesh_correlation,
+    write_pvd,
+    write_vtu,
+)
 from awkt.materials import (
     Material,
     MaterialDB,

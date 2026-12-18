@@ -31,6 +31,7 @@ Meshes can be constructed programmatically or imported from Gmsh `.msh` files vi
 - **H(curl) Nédélec Whitney Edge Elements (`location="edge"`)**: Tangential edge circulation DOFs (`Field.edge(...)`) on `tri3` and `tet4` meshes for 3D magnetostatics and RF microwaves.
 - **Embedded Manifolds (`manifold_dim`)**: Allows beams/pipes (`manifold_dim=1`) or 3D shells (`manifold_dim=2`) to live independently or alongside 3D solid blocks.
 - **Dirichlet Conditions (`DirichletBC`)**: Accepts constants, vectors, or spatial/time callables `fn(coords, time)` on nodal boundaries (including per-component selection) as well as tangential circulation projections on edge fields.
+- **Unified Initial Values & Mesh-to-Mesh Interpolation (`DOFManager.initialize_vector`, `awkt.io.build_initial_solution`)**: Builds an initial global vector `u0` for any physics from constants, analytic callables `fn(coords[, time])`, or a saved `.vtu`/`.vtk` solution file (`source_file=...`, with optional `field_map` and post-interpolation `transforms`, e.g., `omega -> ln(omega)`). Before interpolating across meshes, `validate_mesh_correlation` enforces spatial-dimension agreement, bounding-box agreement, and bidirectional 99th-percentile nearest-neighbor coverage, rejecting shifted, scaled, or topologically mismatched geometries with a `ValueError`.
 
 ---
 

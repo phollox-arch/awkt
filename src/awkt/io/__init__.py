@@ -14,13 +14,27 @@
 
 """I/O utilities for Gmsh mesh import and VTK/ParaView export."""
 
+from awkt.io.field_transfer import (
+    FieldInitSpec,
+    MeshCorrelationReport,
+    build_initial_solution,
+    interpolate_field_between_meshes,
+    read_vtu_fields,
+    validate_mesh_correlation,
+)
 from awkt.io.gmsh_reader import AWKT_TO_MESHIO, MESHIO_TO_AWKT, read_gmsh
 from awkt.io.vtk_writer import write_pvd, write_vtu
 
 __all__ = [
     "AWKT_TO_MESHIO",
+    "FieldInitSpec",
     "MESHIO_TO_AWKT",
+    "MeshCorrelationReport",
+    "build_initial_solution",
+    "interpolate_field_between_meshes",
     "read_gmsh",
+    "read_vtu_fields",
+    "validate_mesh_correlation",
     "write_pvd",
     "write_vtu",
 ]
