@@ -249,6 +249,26 @@ def test_taylor_hood_3d_hex27_hex8_exact_poiseuille_and_fd_jacobian() -> None:
     np.testing.assert_allclose(dm.extract_field(sol, "v"), v_ex(geom.coords), atol=1e-10)
     np.testing.assert_allclose(dm.extract_field(sol, "p"), p_ex(geom.coords), atol=1e-10)
 
+
+def test_lsa_warns_on_pspg_stabilization() -> None:
+    """EigenSolver.solve_stability warns when PSPG stabilization is active."""
+    import pytest
+
+    geom = make_unit_square_mesh(2, 2, cell_type="quad4")
+    dm = DOFManager(geom, [Field("v", 2), Field("p", 1)])
+    mdb = MaterialDB()
+    mdb.define_material("fluid", rho=1.0, mu=0.2)
+    wf = IncompressibleNavierStokesForm("v", "p", domains=("domain",), stabilization=True, pspg_scale=1.0)
+    mdb.assign("domain", wf, "fluid")
+    asm = Assembler(geom, dm, mdb, [wf])
+    bcs = [
+        DirichletBC("v", boundaries=("left", "bottom", "top"), value=[0.0, 0.0]),
+        DirichletBC("p", boundaries=("right",), value=0.0),
+    ]
+    u0 = np.zeros(dm.n_dofs, dtype=np.float64)
+    with pytest.warns(UserWarning, match="PSPG"):
+        EigenSolver(asm).solve_stability(u0, n_modes=2, bcs=bcs, sigmas=(0.0j,))
+
     # FD Jacobian check on 3D hex27-hex8
     rng = np.random.default_rng(11)
     u = 0.2 + 0.1 * rng.standard_normal(dm.n_dofs)

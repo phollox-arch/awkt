@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 from typing import Any, Callable, List, Literal, Mapping, Optional, Sequence, Tuple, Union
+import warnings
 import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
@@ -1225,6 +1226,26 @@ class EigenSolver:
         shift_list: Sequence[Optional[Union[float, complex]]] = (
             tuple(sigmas) if sigmas is not None else (sigma,)
         )
+        from awkt.weak_forms.euler import IncompressibleEulerForm
+
+        pspg_forms = [
+            wf.name
+            for wf in self.assembler.weak_forms
+            if isinstance(wf, IncompressibleEulerForm)
+            and getattr(wf, "stabilization", False)
+            and getattr(wf, "pspg_scale", 0.0) > 0.0
+        ]
+        if pspg_forms:
+            msg = (
+                f"EigenSolver.solve_stability() detected PSPG-stabilized incompressible flow form(s) "
+                f"{pspg_forms}. Equal-order PSPG adds artificial pressure-diffusion terms that can "
+                "distort linear stability eigenvalues and critical Reynolds numbers; LBB-stable "
+                "Taylor-Hood elements (e.g. Q2-Q1 / P2-P1 via Field('p', 1, order=1) with "
+                "stabilization=False) are strongly recommended for hydrodynamic LSA."
+            )
+            _SOLVER_LOGGER.warning(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+
         K = -self.assembler.assemble_jacobian(u=u0, time=time)
         M = self.assembler.assemble_mass(u=u0, time=time)
         d_dofs, _d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=time)
