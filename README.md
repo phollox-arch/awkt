@@ -27,7 +27,7 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), **20 cited temperature-dependent engineering solids** (`awkt.materials.solids` from NIST/Eurocode/TPRC with analytic PCHIP `d/dT` tangents), 1D & multidimensional `TabulatedProperty`/`NDTabulatedProperty` + CSV loader, field-dependent properties, and `CoolProp`-backed thermodynamic/transport properties.
 - **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady/transient Navier–Stokes (`IncompressibleNavierStokesForm`), rotating-frame `MRFNavierStokesForm`, non-Newtonian rheology, turbulence modeling (`LESNavierStokesForm` Smagorinsky/WALE/Vreman, `RANSNavierStokesForm`, `SpalartAllmarasForm`, `KOmegaSSTForm`, `TurbulentWallLawBCForm`), per-element (DG0) 2nd-order tensor transport, structural beams/pipes/shells, radiation, electromagnetics, and mixed boundary conditions.
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
-- **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver` (with optional `pseudo_dt="auto"` PTC/SER), `TransientSolver` (fixed or adaptive PI time-stepping with DAE-safe predictor–corrector / step-doubling error control), `SegregatedCoupledSolver` (per-group backends, `ContinuationController`, `pseudo_dts="auto"`), headless `SolverMonitor` (`telemetry.jsonl`/`telemetry.csv`, `status.json`, live `control.json` steering), `SciPyBackend` & `PETScBackend` (`LinearSolveStats`, `EigenSolver`, `solve_stability`), vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver` (with optional `pseudo_dt="auto"` PTC/SER), `TransientSolver` (fixed or adaptive PI time-stepping with DAE-safe predictor–corrector / step-doubling error control), `SegregatedCoupledSolver` (per-group backends, `ContinuationController`, `pseudo_dts="auto"`), headless `SolverMonitor` (`telemetry.jsonl`/`telemetry.csv`, `status.json`, live `control.json` steering), `SciPyBackend` & `PETScBackend` (`LinearSolveStats`, `EigenSolver`, `solve_stability`), vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), 2D/3D steady & transient **FTLE** (`rkf45` / `rk4`), in-place `.vtu` field appending (`append_vtu_fields`), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
 
 ## Requirements & Platform Support
 
@@ -77,11 +77,16 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 
 Features are grouped by implementation horizon and rated by **Feasibility** (fit with AWKT's Numba/FEM/PETSc architecture) and **Effort** (scope across subsystems).
 
+### Short-Term (Tentative)
+
+| # | Feature | Feasibility | Effort | Scope & Technical Notes |
+|---:|---|:---:|:---:|---|
+| 1 | **Externalize built-in solid catalog to bundled CSV tables (Tentative)** | 5/5 | 1/5 (Low) | Migrate the 20 built-in solid property tables in `awkt.materials.solids` into `src/awkt/materials/data/*.csv` loaded lazily via `importlib.resources` + `load_solid_material_csv` so engineers can inspect/contribute tables in Excel without editing Python. |
+
 ### Mid-Term Capabilities
 
 | # | Feature | Feasibility | Effort | Scope & Technical Notes |
 |---:|---|:---:|:---:|---|
-| 1 | **Finite-Time Lyapunov Exponents (FTLE)** | 4/5 | 2.5/5 (Med) | Lagrangian RK4 particle advection over transient velocity snapshots + Cauchy–Green strain eigenvalues, with Numba-accelerated unstructured point location. |
 | 2 | **IMEX / operator-splitting time integration** | 4/5 | 3/5 (Med) | Mixed implicit/explicit schemes and fractional-step Navier–Stokes (Chorin–Temam / rotational incremental pressure correction). |
 | 3 | **Spectral elements (GLL)** | 4/5 | 3/5 (Med) | Arbitrary-order tensor-product Gauss–Lobatto–Legendre basis and quadrature built on AWKT's `ReferenceElement` and `QuadratureRule` abstractions, with optional sum-factorization. |
 | 4 | **JIT-compiled materials & Numba weak-form kernels** | 4/5 | 3.5/5 (Med–High) | `@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes (extending the cached `CoolProp` table optimization). |

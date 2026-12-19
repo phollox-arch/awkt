@@ -14,12 +14,17 @@
 
 """Post-processing and flow-feature extraction utilities."""
 
+from awkt.postprocess.ftle import compute_ftle, compute_ftle_from_vtu
 from awkt.postprocess.vortex import (
     compute_vortex_criteria,
+    compute_vortex_criteria_from_vtu,
     vortex_criteria_from_gradient,
 )
 
 __all__ = [
+    "compute_ftle",
+    "compute_ftle_from_vtu",
     "compute_vortex_criteria",
+    "compute_vortex_criteria_from_vtu",
     "vortex_criteria_from_gradient",
 ]

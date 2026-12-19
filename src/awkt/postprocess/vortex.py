@@ -35,6 +35,7 @@ Galilean-invariant vortex criteria ready for VTU export to ParaView:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, Optional, Sequence, Union
 
 import numpy as np
@@ -42,6 +43,7 @@ from numpy.typing import NDArray
 
 from awkt.assembly.numba_kernels import compute_volume_kinematics_numba
 from awkt.dof.dof_manager import DOFManager
+from awkt.io.vtk_writer import append_vtu_fields, read_vtu_geometry
 from awkt.mesh.geometry import Geometry
 from awkt.mesh.quadrature import get_quadrature
 from awkt.mesh.reference_elements import get_reference_element
@@ -280,3 +282,32 @@ def compute_vortex_criteria(
     if include_gradient:
         out["velocity_gradient"] = grad_nodal
     return out
+
+
+def compute_vortex_criteria_from_vtu(
+    vtu_path: Union[str, Path],
+    *,
+    velocity_field: str = "velocity",
+    quadrature_order: Optional[int] = None,
+    append_to_vtu: bool = True,
+    output_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, NDArray[np.float64]]:
+    """Compute Q, lambda2, Delta, swirling strength, vorticity, and helicity from an existing ``.vtu``.
+
+    When ``append_to_vtu=True`` (default), appends the computed fields directly
+    into ``vtu_path`` (or ``output_path``) without re-running the solver.
+    """
+    geom, pdata = read_vtu_geometry(vtu_path)
+    if velocity_field not in pdata:
+        raise KeyError(
+            f"Velocity field '{velocity_field}' not found in '{vtu_path}'. "
+            f"Available: {list(pdata.keys())}"
+        )
+    res = compute_vortex_criteria(
+        geom,
+        pdata[velocity_field],
+        quadrature_order=quadrature_order,
+    )
+    if append_to_vtu:
+        append_vtu_fields(vtu_path, point_data=res, output_path=output_path)
+    return res

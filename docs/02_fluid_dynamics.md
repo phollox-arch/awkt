@@ -167,6 +167,8 @@ Implements the **Shear-Stress Transport (SST)** model ([*Menter, 1994*](./refere
   - `delta`: **$\Delta$-criterion** (Chong, Perry, & Cantwell, 1990), cubic discriminant of the deviatoric velocity gradient $\tilde{J}$ (vortex core: $\Delta > 0$).
   - `swirling_strength` ($\lambda_{ci}$; Zhou et al., 1999), `vorticity` ($\nabla \times \mathbf{v}$), `vorticity_magnitude`, and 3D `helicity` ($\mathbf{v} \cdot \boldsymbol{\omega}$).
   - Accepts either a nodal velocity array `(n_nodes, dim)` or a global solution vector `u` + `dof_manager`.
+  - Use `compute_vortex_criteria_from_vtu(vtu_path)` to append `Q`, `lambda2`, `delta`, `swirling_strength`, `vorticity`, and `helicity` directly onto an existing `.vtu` file without re-solving.
+- **Finite-Time Lyapunov Exponents (`compute_ftle`, `compute_ftle_from_vtu`)**: Numba-parallel 2D/3D Lagrangian coherent structure (LCS) postprocessing supporting both **transient** velocity snapshots (`.pvd` or `(times, velocities)`) and **steady** streamline integration, forward ($T > 0$, repelling LCS) or backward ($T < 0$, attracting LCS), with adaptive **`integrator="rkf45"`** (Runge–Kutta–Fehlberg 4(5), default) or fixed-step **`"rk4"`**, and exact simplex-hash lookup on non-convex meshes. Call `compute_ftle_from_vtu("solution.vtu", T=0.5)` (or `.pvd`) to append `"FTLE"` directly onto an existing `.vtu` via `append_vtu_fields` without re-solving.
 - **Worked Turbulence Examples**: See [08 — Turbulence Examples (3D WALE LES & High-Re RANS Backward-Facing Step)](./examples/08_turbulence_examples.md).
 
 ---

@@ -23,17 +23,26 @@ from awkt.io.field_transfer import (
     validate_mesh_correlation,
 )
 from awkt.io.gmsh_reader import AWKT_TO_MESHIO, MESHIO_TO_AWKT, read_gmsh
-from awkt.io.vtk_writer import write_pvd, write_vtu
+from awkt.io.vtk_writer import (
+    append_vtu_fields,
+    read_pvd,
+    read_vtu_geometry,
+    write_pvd,
+    write_vtu,
+)
 
 __all__ = [
     "AWKT_TO_MESHIO",
     "FieldInitSpec",
     "MESHIO_TO_AWKT",
     "MeshCorrelationReport",
+    "append_vtu_fields",
     "build_initial_solution",
     "interpolate_field_between_meshes",
     "read_gmsh",
+    "read_pvd",
     "read_vtu_fields",
+    "read_vtu_geometry",
     "validate_mesh_correlation",
     "write_pvd",
     "write_vtu",

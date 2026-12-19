@@ -24,10 +24,13 @@ from awkt.dof import (
 )
 from awkt.io import (
     MeshCorrelationReport,
+    append_vtu_fields,
     build_initial_solution,
     interpolate_field_between_meshes,
     read_gmsh,
+    read_pvd,
     read_vtu_fields,
+    read_vtu_geometry,
     validate_mesh_correlation,
     write_pvd,
     write_vtu,
@@ -58,7 +61,10 @@ from awkt.mesh import (
     get_reference_element,
 )
 from awkt.postprocess import (
+    compute_ftle,
+    compute_ftle_from_vtu,
     compute_vortex_criteria,
+    compute_vortex_criteria_from_vtu,
     vortex_criteria_from_gradient,
 )
 from awkt.solvers import (
@@ -205,12 +211,16 @@ __all__ = [
     "WeakForm",
     "__version__",
     "add_solid_material",
+    "append_vtu_fields",
     "compute_beam_stresses",
+    "compute_ftle",
+    "compute_ftle_from_vtu",
     "compute_magnetic_field_2d",
     "compute_microwave_heating",
     "compute_shell_stress",
     "compute_stress_strain",
     "compute_vortex_criteria",
+    "compute_vortex_criteria_from_vtu",
     "compute_wall_distance",
     "coolprop_property",
     "create_tensor_transport_forms",
@@ -229,6 +239,8 @@ __all__ = [
     "make_solid_material",
     "make_wall_distance_callable",
     "read_gmsh",
+    "read_pvd",
+    "read_vtu_geometry",
     "tensor_to_flat",
     "two_phase_coolprop_property",
     "vortex_criteria_from_gradient",
