@@ -49,6 +49,10 @@ from awkt.mesh import (
     get_quadrature,
     get_reference_element,
 )
+from awkt.postprocess import (
+    compute_vortex_criteria,
+    vortex_criteria_from_gradient,
+)
 from awkt.solvers import (
     EigenSolver,
     LinearBackend,
@@ -186,6 +190,7 @@ __all__ = [
     "compute_microwave_heating",
     "compute_shell_stress",
     "compute_stress_strain",
+    "compute_vortex_criteria",
     "compute_wall_distance",
     "coolprop_property",
     "create_tensor_transport_forms",
@@ -200,6 +205,7 @@ __all__ = [
     "read_gmsh",
     "tensor_to_flat",
     "two_phase_coolprop_property",
+    "vortex_criteria_from_gradient",
     "write_pvd",
     "write_vtu",
 ]

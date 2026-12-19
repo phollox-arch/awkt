@@ -161,6 +161,12 @@ Implements the **Shear-Stress Transport (SST)** model ([*Menter, 1994*](./refere
   - `field_bounds` enforces positivity (e.g. `{"k": (1e-8, None), "omega": (1e-2, None)}`) between sweeps.
   - Commonly used as a fast startup before switching to `NewtonRaphsonSolver(..., line_search=True)` for quadratic polish.
 - **`evaluate_turbulence_eddy_viscosity(model, geometry, dof_manager, solution, rho=..., mu=...)`**: Returns nodal `"eddy_viscosity"` (`μ_t`) and `"viscosity_ratio"` (`μ_t / μ`) dictionaries ready for `write_vtu`.
+- **Vortex & Eddy Identification (`compute_vortex_criteria`, `vortex_criteria_from_gradient`)**: Projects the quadrature-point velocity gradient $\nabla \mathbf{v}$ to mesh nodes via AWKT's positive-weight element-$L^2$ projection (safe for all linear and quadratic 2D/3D elements) and computes local Galilean-invariant vortex criteria ready for ParaView `.vtu` export:
+  - `Q`: **Q-criterion** (Hunt, Wray, & Moin, 1988) $Q = \frac{1}{2}(\|\Omega\|_F^2 - \|S\|_F^2)$ (vortex core: $Q > 0$).
+  - `lambda2`: **$\lambda_2$-criterion** (Jeong & Hussain, 1995), middle eigenvalue of $S^2 + \Omega^2$ (vortex core: $\lambda_2 < 0$).
+  - `delta`: **$\Delta$-criterion** (Chong, Perry, & Cantwell, 1990), cubic discriminant of the deviatoric velocity gradient $\tilde{J}$ (vortex core: $\Delta > 0$).
+  - `swirling_strength` ($\lambda_{ci}$; Zhou et al., 1999), `vorticity` ($\nabla \times \mathbf{v}$), `vorticity_magnitude`, and 3D `helicity` ($\mathbf{v} \cdot \boldsymbol{\omega}$).
+  - Accepts either a nodal velocity array `(n_nodes, dim)` or a global solution vector `u` + `dof_manager`.
 - **Worked Turbulence Examples**: See [08 — Turbulence Examples (3D WALE LES & High-Re RANS Backward-Facing Step)](./examples/08_turbulence_examples.md).
 
 ---

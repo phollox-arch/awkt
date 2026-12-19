@@ -27,7 +27,7 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), constant tensors, field-dependent properties (e.g. `k(T)`), and `CoolProp`-backed thermodynamic/transport properties.
 - **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady/transient Navier–Stokes (`IncompressibleNavierStokesForm`), rotating-frame `MRFNavierStokesForm`, non-Newtonian rheology, turbulence modeling (`LESNavierStokesForm` Smagorinsky/WALE/Vreman, `RANSNavierStokesForm`, `SpalartAllmarasForm`, `KOmegaSSTForm`, `TurbulentWallLawBCForm`), per-element (DG0) 2nd-order tensor transport, structural beams/pipes/shells, radiation, electromagnetics, and mixed boundary conditions.
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
-- **Solvers & I/O (`awkt.solvers`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver`, `TransientSolver`, `SegregatedCoupledSolver`, `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`), and `PETScBackend` / `SLEPc` support behind a unified `LinearBackend`, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver`, `TransientSolver`, `SegregatedCoupledSolver`, `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`), and `PETScBackend` / `SLEPc` support behind a unified `LinearBackend`, vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
 
 ## Requirements & Platform Support
 
@@ -75,21 +75,32 @@ See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples
 
 ## Roadmap: features still to be included
 
-- Vortex and eddy visualization: Q-criteria, lambda2, Delta criterion.
-- Finite-time Lyapunov exponents (FTLE) computation.
-- **Adaptive time-stepping & temporal error control** (`TransientSolver` adaptive `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations)
-- **Adaptive Continuation Controller, Live Telemetry & Headless Runtime Steering**:
-  - Unified Pseudo-Transient Continuation (PTC) / Switched Evolution Relaxation (SER) controller across `SegregatedCoupledSolver`, `NewtonRaphsonSolver`, and `TransientSolver`, with automatic matrix-norm $\Delta\tau_0$ scaling (`pseudo_dts="auto"`), persistent per-group $(\Delta\tau_g, \omega_g)$ adaptation, pre-emptive diagonal-dominance tightening from backend `LinearSolveStats` (KSP/SciPy iteration effort before divergence), and physics/stagnation/limit-cycle sanity checks.
-  - Headless file-based monitoring and live steering (OpenFOAM `runTimeModifiable` style) for remote/VPS runs: flushed `telemetry.jsonl` residual/KSP/QoI stream for remote or mobile plotting, plus a hot-reloaded `control.json` to adjust `pseudo_dts`, `relaxations`, `max_iter`, linear tolerances, trigger on-demand VTU checkpoints, or request a graceful stop without losing progress.
-- **JIT-compiled material properties & Numba weak-form kernels** (`@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes, extending the existing cached `CoolProp` table optimization)
-- **Built-in solid material property presets (`awkt.materials.solids`)**: Zero-dependency curated catalog of cited, temperature-dependent engineering solids (`k(T)`, `cp(T)`, `E(T)`, `nu`, `alpha(T)`, `rho`, valid `T`-range from NIST / Eurocode 3 / ASME II-D / Incropera & DeWitt) covering carbon & stainless steels, copper, aluminum alloys, titanium, Inconel, glass, PTFE, elastomers/rubbers, concrete, and composites, with a `CoolProp`-style helper API (`add_solid_material(mdb, "steel_304", ...)`).
-- Spectral elements (GLL/Gauss-Lobatto-Legendre)
-- Discontinuous Galerkin (DG) method for transport equations
-- Solution-driven adaptive mesh refinement (AMR) for shocks, steep gradients, error control, etc.
-- Dynamic remeshing for moving or deforming geometries
-- IMEX / operator-splitting time integration (mixed implicit/explicit and fractional-step NS schemes)
-- General N-phase multiphase flows (volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & porous Darcy–Brinkman coupling)
-- Interface tracking & coupled poro-viscoelasticity (VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage)
-- Reacting flows & chemical kinetics (multi-species transport, stoichiometric heat release via `chemicals` combustion/reaction data, Arrhenius rates, and optional `Cantera` mechanisms)
+Features are grouped by implementation horizon and rated by **Feasibility** (fit with AWKT's Numba/FEM/PETSc architecture) and **Effort** (scope across subsystems).
+
+### Short-Term (Quick Wins)
+
+| # | Feature | Feasibility | Effort | Scope & Technical Notes |
+|---:|---|:---:|:---:|---|
+| 1 | **Built-in solid material presets** (`awkt.materials.solids`) | 5/5 | 1/5 (Low) | Zero-dependency catalog of cited, $T$-dependent engineering solids (`k(T)`, `cp(T)`, `E(T)`, `nu`, `alpha(T)`, `rho` from NIST / Eurocode 3 / ASME II-D / Incropera & DeWitt) covering steels, copper, aluminum, titanium, Inconel, glass, PTFE, elastomers, concrete, and composites via a `CoolProp`-style helper (`add_solid_material(mdb, "steel_304", ...)`). |
+| 2 | **Adaptive Continuation Controller, Live Telemetry & Headless Steering** | 5/5 | 2/5 (Low–Med) | Unified PTC/SER controller across `SegregatedCoupledSolver`, `NewtonRaphsonSolver`, and `TransientSolver` (`pseudo_dts="auto"`, backend `LinearSolveStats` pre-emptive diagonal-dominance control, persistent per-group adaptation, and limit-cycle/sanity checks), plus VPS-friendly `telemetry.jsonl` monitoring (for remote/mobile plotting) and hot-reloaded `control.json` steering (live parameter overrides, on-demand VTU checkpoints, graceful early stop). |
+| 3 | **Adaptive time-stepping & temporal error control** (`TransientSolver`) | 5/5 | 2/5 (Low–Med) | Automatic `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations. |
+
+### Mid-Term Capabilities
+
+| # | Feature | Feasibility | Effort | Scope & Technical Notes |
+|---:|---|:---:|:---:|---|
+| 4 | **Finite-Time Lyapunov Exponents (FTLE)** | 4/5 | 2.5/5 (Med) | Lagrangian RK4 particle advection over transient velocity snapshots + Cauchy–Green strain eigenvalues, with Numba-accelerated unstructured point location. |
+| 5 | **IMEX / operator-splitting time integration** | 4/5 | 3/5 (Med) | Mixed implicit/explicit schemes and fractional-step Navier–Stokes (Chorin–Temam / rotational incremental pressure correction). |
+| 6 | **Spectral elements (GLL)** | 4/5 | 3/5 (Med) | Arbitrary-order tensor-product Gauss–Lobatto–Legendre basis and quadrature built on AWKT's `ReferenceElement` and `QuadratureRule` abstractions, with optional sum-factorization. |
+| 7 | **JIT-compiled materials & Numba weak-form kernels** | 4/5 | 3.5/5 (Med–High) | `@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes (extending the cached `CoolProp` table optimization). |
+| 8 | **Discontinuous Galerkin (DG) for transport** | 4/5 | 3.5/5 (Med–High) | Higher-order ($p \ge 1$) element-local discontinuous `DOFManager` numbering, upwind / Lax–Friedrichs / SIPG interior-facet fluxes, and slope limiters for steep gradients/shocks. |
+
+### Long-Term Milestones
+
+| # | Feature | Feasibility | Effort | Scope & Technical Notes |
+|---:|---|:---:|:---:|---|
+| 9 | **Reacting flows & chemical kinetics** | 3.5/5 | 4/5 (High) | Multi-species transport, stoichiometric heat release via `chemicals` combustion/reaction data, Arrhenius rates, operator-split stiff ODE sub-stepping, and optional `Cantera` mechanisms. |
+| 10 | **General N-phase multiphase, interface tracking & poro-viscoelasticity** | 3/5 | 4.5/5 (High) | Volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & Darcy–Brinkman coupling, VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage. |
+| 11 | **Solution-driven AMR & dynamic remeshing** | 2.5/5 | 5/5 (Very High) | Error estimators, hanging-node constraints or conforming simplex bisection for shocks/steep gradients, ALE mesh motion, and dynamic remeshing with conservative field transfer. |
 
 
