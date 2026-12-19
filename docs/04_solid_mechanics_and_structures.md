@@ -41,5 +41,18 @@ AWKT uses embedded manifold kinematics (`compute_manifold_kinematics_numba` supp
 
 ---
 
+## 3. Modal Analysis, Pre-Stressed Stability & Buckling (`EigenSolver`)
+
+Because structural dynamics is **second-order in time** ($M \ddot{u} + K_T(u_0) u = 0$), use **`EigenSolver(asm).solve(bcs=bcs, u=u0)`** (solving $K_T(u_0)\,\phi = \omega^2 M \phi$) rather than the 1st-order hydrodynamic `solve_stability()` method:
+
+- **Natural vibration modes (all solid & structural forms):** With `u=None` (or `u0=0`), `EigenSolver.solve()` returns squared angular frequencies $\lambda = \omega^2$ ($f = \sqrt{\lambda} / (2\pi)$ [Hz]) and mode shapes for `LinearElasticityForm`, `NeoHookeanForm`, `TimoshenkoBeamForm`, `PipeStructuralForm`, and `MindlinShellForm`.
+- **Pre-stressed vibration & nonlinear buckling (`NeoHookeanForm`):** `NeoHookeanForm`'s finite-strain nominal tangent $J(u_0) = K_{\text{mat}} + K_{\text{geo}}(\sigma_0)$ already includes exact **geometric stiffness**. Passing a converged loaded state `u0` (computed via `NewtonRaphsonSolver` or loaded directly from an existing `.vtu` via `dm.initialize_vector(source_file="loaded.vtu")`) to `EigenSolver(asm).solve(bcs=bcs, u=u0)` yields:
+  - **All $\omega^2 > 0$:** statically and dynamically stable under the applied load.
+  - **$\omega^2 \le 0$:** tangent stiffness has lost positive-definiteness — **buckling or snap-through instability** (the corresponding eigenvector is the buckling mode).
+- **Note on `solve_stability(u0)` vs. `solve(u=u0)`:** `solve_stability` solves the 1st-order problem $(-K_T)\,\phi = \lambda M \phi$. On an undamped solid, $\lambda = -\omega^2$ (so $\lambda > 0$ still flags static buckling, but the value is $-\omega^2$ rather than $\pm i\omega$).
+- **Small-strain linear buckling caveat:** `LinearElasticityForm`, `TimoshenkoBeamForm`, and `MindlinShellForm` have a constant small-strain stiffness $K_0$ and do not yet assemble a separate linear geometric stiffness matrix $K_G(\sigma_0)$ for linearized Euler buckling load factors; use `NeoHookeanForm` for stability/buckling analysis.
+
+---
+
 | [← Previous: 03 — Heat Transfer & Boiling](./03_thermal_boiling_and_radiation.md) | [↑ Docs Index](./README.md) | [Next: 05 — Electromagnetics & Microwaves →](./05_electromagnetics_and_microwaves.md) |
 | --- | --- | --- |
