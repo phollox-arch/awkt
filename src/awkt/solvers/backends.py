@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+import time
 from typing import Any, Dict, Literal, Mapping, Optional, Tuple, Union
 import numpy as np
 import scipy.linalg as la
@@ -25,8 +27,45 @@ import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
 
+@dataclass
+class LinearSolveStats:
+    """Lightweight diagnostic summary recorded by ``LinearBackend.solve_linear``."""
+
+    backend: str
+    method: str
+    converged: bool
+    iterations: int
+    max_iterations: int
+    reason: str
+    solve_time_s: float
+    is_iterative: bool = False
+    residual_norm: Optional[float] = None
+
+    @property
+    def effort_ratio(self) -> float:
+        """Fraction of iterative budget consumed (0.0 for direct solvers)."""
+        if not self.is_iterative or self.max_iterations <= 0:
+            return 0.0
+        return float(self.iterations) / float(self.max_iterations)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "method": self.method,
+            "converged": self.converged,
+            "iterations": self.iterations,
+            "max_iterations": self.max_iterations,
+            "reason": self.reason,
+            "solve_time_s": round(self.solve_time_s, 6),
+            "is_iterative": self.is_iterative,
+            "residual_norm": self.residual_norm,
+        }
+
+
 class LinearBackend(ABC):
     """Abstract linear system and eigenvalue solver backend."""
+
+    last_solve_stats: Optional[LinearSolveStats] = None
 
     @abstractmethod
     def solve_linear(
@@ -87,6 +126,7 @@ class SciPyBackend(LinearBackend):
         self.rtol = float(rtol)
         self.maxiter = int(maxiter)
         self.preconditioner: str = precond_norm
+        self.last_solve_stats: Optional[LinearSolveStats] = None
 
     def _build_preconditioner(self, A: sp.csr_matrix) -> Optional[spla.LinearOperator]:
         """Construct a Jacobi or incomplete-LU preconditioner operator for iterative solvers."""
@@ -110,22 +150,78 @@ class SciPyBackend(LinearBackend):
         self, A: sp.csr_matrix, b: NDArray[np.float64]
     ) -> NDArray[np.float64]:
         """Solve ``A x = b`` using the configured SciPy sparse solver."""
+        t0 = time.perf_counter()
         if A.shape[0] == 0:
+            self.last_solve_stats = LinearSolveStats(
+                backend="scipy",
+                method=self.method,
+                converged=True,
+                iterations=0,
+                max_iterations=1,
+                reason="empty",
+                solve_time_s=0.0,
+                is_iterative=False,
+            )
             return np.empty(0, dtype=np.float64)
         if self.method == "spsolve":
-            return np.asarray(spla.spsolve(A, b), dtype=np.float64)
+            x = np.asarray(spla.spsolve(A, b), dtype=np.float64)
+            ok = bool(np.all(np.isfinite(x)))
+            self.last_solve_stats = LinearSolveStats(
+                backend="scipy",
+                method="spsolve",
+                converged=ok,
+                iterations=1,
+                max_iterations=1,
+                reason="direct_ok" if ok else "non_finite",
+                solve_time_s=time.perf_counter() - t0,
+                is_iterative=False,
+            )
+            return x
         if self.method == "splu":
-            return np.asarray(self.factorize(A).solve(b), dtype=np.float64)
+            x = np.asarray(self.factorize(A).solve(b), dtype=np.float64)
+            ok = bool(np.all(np.isfinite(x)))
+            self.last_solve_stats = LinearSolveStats(
+                backend="scipy",
+                method="splu",
+                converged=ok,
+                iterations=1,
+                max_iterations=1,
+                reason="direct_ok" if ok else "non_finite",
+                solve_time_s=time.perf_counter() - t0,
+                is_iterative=False,
+            )
+            return x
 
         M = self._build_preconditioner(A)
+        iters = [0]
+
+        def _count_cb(_arg: Any) -> None:
+            iters[0] += 1
+
         if self.method == "cg":
-            x, info = spla.cg(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
+            x, info = spla.cg(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M, callback=_count_cb)
         elif self.method == "gmres":
-            x, info = spla.gmres(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
+            x, info = spla.gmres(
+                A, b, rtol=self.rtol, maxiter=self.maxiter, M=M,
+                callback=_count_cb, callback_type="pr_norm",
+            )
         elif self.method == "bicgstab":
-            x, info = spla.bicgstab(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M)
+            x, info = spla.bicgstab(A, b, rtol=self.rtol, maxiter=self.maxiter, M=M, callback=_count_cb)
         else:
             raise ValueError(f"Unknown SciPy linear solver method '{self.method}'.")
+
+        elapsed = time.perf_counter() - t0
+        converged = info == 0 and bool(np.all(np.isfinite(x)))
+        self.last_solve_stats = LinearSolveStats(
+            backend="scipy",
+            method=f"{self.method}+{self.preconditioner}",
+            converged=converged,
+            iterations=iters[0],
+            max_iterations=self.maxiter,
+            reason="converged" if converged else f"info={info}",
+            solve_time_s=elapsed,
+            is_iterative=True,
+        )
         if info != 0:
             raise RuntimeError(f"SciPy {self.method} failed to converge (info={info}).")
         return np.asarray(x, dtype=np.float64)
@@ -279,6 +375,7 @@ class PETScBackend(LinearBackend):
         self.max_it = int(max_it)
         self.comm = comm if comm is not None else PETSc.COMM_SELF
         self.petsc_options: Dict[str, Any] = norm_opts
+        self.last_solve_stats: Optional[LinearSolveStats] = None
 
     def to_petsc_mat(self, A: sp.csr_matrix) -> Any:
         """Convert a SciPy CSR matrix into a ``PETSc.Mat``."""
@@ -295,7 +392,19 @@ class PETScBackend(LinearBackend):
         self, A: sp.csr_matrix, b: NDArray[np.float64]
     ) -> NDArray[np.float64]:
         """Solve ``A x = b`` using PETSc ``KSP``."""
+        t0 = time.perf_counter()
+        is_iter = self.ksp_type.lower() != "preonly"
         if A.shape[0] == 0:
+            self.last_solve_stats = LinearSolveStats(
+                backend="petsc",
+                method=f"{self.ksp_type}+{self.pc_type}",
+                converged=True,
+                iterations=0,
+                max_iterations=self.max_it if is_iter else 1,
+                reason="empty",
+                solve_time_s=0.0,
+                is_iterative=is_iter,
+            )
             return np.empty(0, dtype=np.float64)
         PETSc = self._PETSc
         mat = self.to_petsc_mat(A)
@@ -303,34 +412,49 @@ class PETScBackend(LinearBackend):
         sol = mat.createVecRight()
 
         ksp = PETSc.KSP().create(comm=self.comm)
-        ksp.setOperators(mat)
-        ksp.setType(self.ksp_type)
-        ksp.getPC().setType(self.pc_type)
-        ksp.setTolerances(rtol=self.rtol, atol=self.atol, max_it=self.max_it)
-        if self.petsc_options:
-            prefix = f"awkt_{id(self)}_"
-            ksp.setOptionsPrefix(prefix)
-            opts = PETSc.Options(prefix)
-            for opt_k, opt_v in self.petsc_options.items():
-                opts[opt_k] = opt_v
-            try:
+        try:
+            ksp.setOperators(mat)
+            ksp.setType(self.ksp_type)
+            ksp.getPC().setType(self.pc_type)
+            ksp.setTolerances(rtol=self.rtol, atol=self.atol, max_it=self.max_it)
+            if self.petsc_options:
+                prefix = f"awkt_{id(self)}_"
+                ksp.setOptionsPrefix(prefix)
+                opts = PETSc.Options(prefix)
+                for opt_k, opt_v in self.petsc_options.items():
+                    opts[opt_k] = opt_v
+                try:
+                    ksp.setFromOptions()
+                finally:
+                    for opt_k in self.petsc_options:
+                        opts.delValue(opt_k)
+            else:
                 ksp.setFromOptions()
-            finally:
-                for opt_k in self.petsc_options:
-                    opts.delValue(opt_k)
-        else:
-            ksp.setFromOptions()
-        ksp.solve(rhs, sol)
+            ksp.solve(rhs, sol)
 
-        reason = ksp.getConvergedReason()
-        if reason < 0:
-            raise RuntimeError(f"PETSc KSP diverged with reason code {reason}.")
-        result = np.array(sol.getArray(readonly=True), dtype=np.float64)
-
-        ksp.destroy()
-        sol.destroy()
-        rhs.destroy()
-        mat.destroy()
+            reason = int(ksp.getConvergedReason())
+            n_it = int(ksp.getIterationNumber())
+            res_norm = float(ksp.getResidualNorm())
+            elapsed = time.perf_counter() - t0
+            self.last_solve_stats = LinearSolveStats(
+                backend="petsc",
+                method=f"{self.ksp_type}+{self.pc_type}",
+                converged=(reason > 0),
+                iterations=n_it if is_iter else 1,
+                max_iterations=self.max_it if is_iter else 1,
+                reason=f"ksp_{reason}",
+                solve_time_s=elapsed,
+                is_iterative=is_iter,
+                residual_norm=res_norm,
+            )
+            if reason < 0:
+                raise RuntimeError(f"PETSc KSP diverged with reason code {reason}.")
+            result = np.array(sol.getArray(readonly=True), dtype=np.float64)
+        finally:
+            ksp.destroy()
+            sol.destroy()
+            rhs.destroy()
+            mat.destroy()
         return result
 
     def _solve_eigen_real_complex_shift(

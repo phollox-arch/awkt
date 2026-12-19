@@ -16,11 +16,14 @@
 
 from awkt.solvers.backends import (
     LinearBackend,
+    LinearSolveStats,
     PETScBackend,
     SciPyBackend,
     SciPyMethod,
     SciPyPreconditioner,
 )
+from awkt.solvers.continuation import ContinuationController, estimate_auto_pseudo_dt
+from awkt.solvers.monitor import SolverMonitor, TelemetryFormat
 from awkt.solvers.problem import (
     EigenSolver,
     LinearStaticInfo,
@@ -33,8 +36,10 @@ from awkt.solvers.problem import (
 from awkt.solvers.segregated import SegregatedCoupledSolver, SegregatedInfo
 
 __all__ = [
+    "ContinuationController",
     "EigenSolver",
     "LinearBackend",
+    "LinearSolveStats",
     "LinearStaticInfo",
     "LinearStaticSolver",
     "NewtonInfo",
@@ -45,6 +50,9 @@ __all__ = [
     "SciPyPreconditioner",
     "SegregatedCoupledSolver",
     "SegregatedInfo",
+    "SolverMonitor",
+    "TelemetryFormat",
     "TransientInfo",
     "TransientSolver",
+    "estimate_auto_pseudo_dt",
 ]

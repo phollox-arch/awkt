@@ -62,8 +62,10 @@ from awkt.postprocess import (
     vortex_criteria_from_gradient,
 )
 from awkt.solvers import (
+    ContinuationController,
     EigenSolver,
     LinearBackend,
+    LinearSolveStats,
     LinearStaticInfo,
     LinearStaticSolver,
     NewtonInfo,
@@ -74,8 +76,11 @@ from awkt.solvers import (
     SciPyPreconditioner,
     SegregatedCoupledSolver,
     SegregatedInfo,
+    SolverMonitor,
+    TelemetryFormat,
     TransientInfo,
     TransientSolver,
+    estimate_auto_pseudo_dt,
 )
 from awkt.weak_forms import (
     ConvectionDiffusionForm,
@@ -131,6 +136,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "Assembler",
+    "ContinuationController",
     "ConvectionDiffusionForm",
     "DOFManager",
     "DiffusionForm",
@@ -150,6 +156,7 @@ __all__ = [
     "LESNavierStokesForm",
     "LinearBackend",
     "LinearElasticityForm",
+    "LinearSolveStats",
     "LinearStaticInfo",
     "LinearStaticSolver",
     "LowMachBoilingFlowForm",
@@ -181,8 +188,10 @@ __all__ = [
     "SciPyPreconditioner",
     "SegregatedCoupledSolver",
     "SegregatedInfo",
+    "SolverMonitor",
     "SpalartAllmarasForm",
     "TabulatedProperty",
+    "TelemetryFormat",
     "TensorBoundaryFluxForm",
     "TensorTransportVolumeForm",
     "TensorUpwindInterfaceForm",
@@ -205,6 +214,7 @@ __all__ = [
     "compute_wall_distance",
     "coolprop_property",
     "create_tensor_transport_forms",
+    "estimate_auto_pseudo_dt",
     "evaluate_boiling_diagnostics",
     "evaluate_turbulence_eddy_viscosity",
     "flat_to_tensor",

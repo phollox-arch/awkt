@@ -117,8 +117,7 @@ def main() -> None:
     #     )
     #     pvd_entries.append((float(t_val), vtu_path))
     #
-    # # Save t = 0 initial snapshot before marching:
-    # on_step(0, 0.0, u0)
+    # Note: TransientSolver.solve() automatically invokes callback(0, t0, u0) before step 1.
     #
     # asm = Assembler(geom, dof_mgr, mdb, weak_forms)
     # solver = TransientSolver(

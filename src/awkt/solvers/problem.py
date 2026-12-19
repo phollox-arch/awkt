@@ -18,13 +18,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import logging
-from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
+from pathlib import Path
+from typing import Any, Callable, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from awkt.assembly.assembler import Assembler
 from awkt.dof.fields import DirichletBC
 from awkt.solvers.backends import LinearBackend, SciPyBackend
+from awkt.solvers.continuation import ContinuationController
+from awkt.solvers.monitor import SolverMonitor, TelemetryFormat, resolve_monitor
 
 _SOLVER_LOGGER = logging.getLogger("awkt.solvers")
 _SOLVER_LOGGER.addHandler(logging.NullHandler())
@@ -87,6 +91,7 @@ class NewtonInfo:
     iterations: int
     residual_norms: List[float] = field(default_factory=list)
     jacobian_builds: int = 0
+    stopped_gracefully: bool = False
 
 
 @dataclass
@@ -97,6 +102,7 @@ class TransientInfo:
     step_iterations: List[int] = field(default_factory=list)
     step_residuals: List[float] = field(default_factory=list)
     failed_step: Optional[int] = None
+    stopped_gracefully: bool = False
 
 
 class LinearStaticSolver:
@@ -184,15 +190,31 @@ class NewtonRaphsonSolver:
         atol: float = 1e-10,
         line_search: bool = False,
         jacobian_rebuild_freq: int = 1,
+        pseudo_dt: Optional[Union[float, Literal["auto"]]] = None,
+        monitor: Optional[SolverMonitor] = None,
+        monitor_dir: Optional[Union[str, Path]] = None,
+        telemetry_format: TelemetryFormat = "both",
+        qoi_fn: Optional[Callable[[NDArray[np.float64]], Mapping[str, float]]] = None,
+        checkpoint_fn: Optional[Callable[[NDArray[np.float64], int], None]] = None,
         verbose: bool = True,
     ) -> None:
-        """Configure Newton-Raphson tolerances, iteration limit, line search, LU reuse, and logging."""
+        """Configure Newton-Raphson tolerances, PTC continuation, monitoring, and logging."""
         if max_iter < 1:
             raise ValueError(f"max_iter must be >= 1, got {max_iter}.")
         if rtol <= 0.0 or atol <= 0.0:
             raise ValueError(f"rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
         if jacobian_rebuild_freq < 1:
             raise ValueError(f"jacobian_rebuild_freq must be >= 1, got {jacobian_rebuild_freq}.")
+        auto_pdt = False
+        pdt_val: Optional[float] = None
+        if isinstance(pseudo_dt, str):
+            if pseudo_dt.lower() != "auto":
+                raise ValueError(f"pseudo_dt string must be 'auto', got {pseudo_dt!r}.")
+            auto_pdt = True
+        elif pseudo_dt is not None:
+            pdt_val = float(pseudo_dt)
+            if pdt_val <= 0.0:
+                raise ValueError(f"pseudo_dt must be > 0, got {pdt_val}.")
         self.assembler = assembler
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
         self.max_iter = int(max_iter)
@@ -200,6 +222,13 @@ class NewtonRaphsonSolver:
         self.atol = float(atol)
         self.line_search = bool(line_search)
         self.jacobian_rebuild_freq = int(jacobian_rebuild_freq)
+        self.pseudo_dt = pdt_val
+        self._auto_pdt = auto_pdt
+        self.monitor = monitor
+        self.monitor_dir = monitor_dir
+        self.telemetry_format: TelemetryFormat = telemetry_format
+        self.qoi_fn = qoi_fn
+        self.checkpoint_fn = checkpoint_fn
         self.verbose = bool(verbose)
         self.last_info: Optional[NewtonInfo] = None
 
@@ -227,8 +256,58 @@ class NewtonRaphsonSolver:
         jacobian_builds = 0
         can_factorize = isinstance(self.backend, SciPyBackend) and self.backend.method in ("spsolve", "splu")
 
-        for it in range(self.max_iter):
-            rebuild = (it % self.jacobian_rebuild_freq == 0) or (cached_J_ff is None and cached_lu is None)
+        use_ptc = (self.pseudo_dt is not None) or self._auto_pdt
+        ctrl = ContinuationController(
+            n_groups=1,
+            pseudo_dts=[self.pseudo_dt],
+            relaxations=[1.0],
+            auto_init=[self._auto_pdt],
+        )
+        M_ff: Optional[sp.csr_matrix] = None
+        if use_ptc and free_dofs.size > 0:
+            M_full = self.assembler.assemble_mass(u=u, time=time)
+            M_sub = M_full[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else M_full
+            M_ff = M_sub if M_sub.nnz > 0 else sp.eye(free_dofs.size, format="csr")
+
+        mon = resolve_monitor(
+            self.monitor,
+            self.monitor_dir,
+            self.telemetry_format,
+            self.qoi_fn,
+            self.checkpoint_fn,
+            solver_name="NewtonRaphsonSolver",
+        )
+        active_max_iter = self.max_iter
+        active_rtol = self.rtol
+        active_atol = self.atol
+        stopped_gracefully = False
+        prev_res_norm: Optional[float] = None
+
+        it = 0
+        while it < active_max_iter:
+            if mon is not None:
+                overrides = mon.poll_controls()
+                if overrides:
+                    if "pseudo_dt" in overrides:
+                        ctrl.apply_overrides(pseudo_dts=[overrides["pseudo_dt"]])
+                        use_ptc = ctrl.pseudo_dts[0] is not None
+                        if use_ptc and M_ff is None and free_dofs.size > 0:
+                            M_full = self.assembler.assemble_mass(u=u, time=time)
+                            M_sub = M_full[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else M_full
+                            M_ff = M_sub if M_sub.nnz > 0 else sp.eye(free_dofs.size, format="csr")
+                    if "max_iter" in overrides:
+                        active_max_iter = max(1, int(overrides["max_iter"]))
+                    if "rtol" in overrides:
+                        active_rtol = float(overrides["rtol"])
+                    if "atol" in overrides:
+                        active_atol = float(overrides["atol"])
+                    mon.maybe_checkpoint(u, it, overrides)
+                    _emit_solver_log(f"  [control] applied live overrides: {sorted(overrides.keys())}", self.verbose)
+                    if overrides.get("stop_gracefully"):
+                        stopped_gracefully = True
+                        break
+
+            rebuild = use_ptc or (it % self.jacobian_rebuild_freq == 0) or (cached_J_ff is None and cached_lu is None)
             if rebuild:
                 J, R = self.assembler.assemble_system(u=u, time=time)
                 jacobian_builds += 1
@@ -240,6 +319,8 @@ class NewtonRaphsonSolver:
             res_norm = float(np.linalg.norm(r_free))
             norms.append(res_norm)
             if not np.isfinite(res_norm):
+                if mon is not None:
+                    mon.finalize(state="failed", iteration=it, residual=res_norm, rel_residual=float("nan"), note="non-finite residual")
                 self.last_info = NewtonInfo(
                     converged=False,
                     iterations=it,
@@ -253,15 +334,21 @@ class NewtonRaphsonSolver:
                 ref_norm = res_norm
             rel_norm = res_norm / max(ref_norm, 1e-30)
 
+            if use_ptc and prev_res_norm is not None:
+                ctrl.on_nonlinear_step(prev_res_norm, res_norm, [self.backend.last_solve_stats])
+            prev_res_norm = res_norm
+
             if callback is not None:
                 callback(it, res_norm, u.copy())
 
-            if _is_residual_converged(res_norm, ref_norm, self.atol, self.rtol, it):
+            if _is_residual_converged(res_norm, ref_norm, active_atol, active_rtol, it):
                 _emit_solver_log(
                     f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
                     f"(rel = {rel_norm:.3e}) [converged]",
                     self.verbose,
                 )
+                if mon is not None:
+                    mon.finalize(state="converged", iteration=it, residual=res_norm, rel_residual=rel_norm, u=u)
                 self.last_info = NewtonInfo(
                     converged=True,
                     iterations=it,
@@ -274,7 +361,26 @@ class NewtonRaphsonSolver:
                 du_free = np.empty(0, dtype=np.float64)
             elif rebuild:
                 J_ff = J[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J
-                if self.jacobian_rebuild_freq > 1 and can_factorize:
+                if use_ptc and M_ff is not None:
+                    pdt_cur = ctrl.initialize_group_dt(0, J_ff, M_ff)
+                    du_free_try: Optional[NDArray[np.float64]] = None
+                    for attempt in range(4):
+                        J_eff = (J_ff + (1.0 / pdt_cur) * M_ff).tocsr() if (pdt_cur is not None and pdt_cur > 0.0) else J_ff
+                        try:
+                            du_free_try = self.backend.solve_linear(J_eff, -r_free)
+                            if not np.all(np.isfinite(du_free_try)):
+                                raise RuntimeError("Non-finite Newton PTC update.")
+                            ctrl.on_linear_success(0, self.backend.last_solve_stats)
+                            break
+                        except RuntimeError:
+                            new_dt, can_retry = ctrl.on_linear_failure(0)
+                            if attempt + 1 < 4 and can_retry and new_dt is not None:
+                                pdt_cur = new_dt
+                                continue
+                            raise
+                    assert du_free_try is not None
+                    du_free = du_free_try
+                elif self.jacobian_rebuild_freq > 1 and can_factorize:
                     cached_lu = self.backend.factorize(J_ff)  # type: ignore[attr-defined]
                     du_free = np.asarray(cached_lu.solve(-r_free), dtype=np.float64)
                 else:
@@ -287,6 +393,8 @@ class NewtonRaphsonSolver:
                 du_free = self.backend.solve_linear(cached_J_ff, -r_free)
 
             if not np.all(np.isfinite(du_free)):
+                if mon is not None:
+                    mon.finalize(state="failed", iteration=it, residual=res_norm, rel_residual=rel_norm, note="non-finite update")
                 self.last_info = NewtonInfo(
                     converged=False,
                     iterations=it,
@@ -300,13 +408,15 @@ class NewtonRaphsonSolver:
             # Machine-precision initial guess guard: if u0 is already at the exact root up to roundoff
             du_norm = float(np.linalg.norm(du_free)) if du_free.size > 0 else 0.0
             u_scale = max(float(np.linalg.norm(u[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
-            if du_norm <= 1e-14 * u_scale and res_norm <= self.atol:
+            if du_norm <= 1e-14 * u_scale and res_norm <= active_atol:
                 u[free_dofs] += du_free
                 _emit_solver_log(
                     f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
                     f"(||du|| = {du_norm:.3e}) [converged]",
                     self.verbose,
                 )
+                if mon is not None:
+                    mon.finalize(state="converged", iteration=it, residual=res_norm, rel_residual=rel_norm, u=u)
                 self.last_info = NewtonInfo(
                     converged=True,
                     iterations=it,
@@ -332,7 +442,7 @@ class NewtonRaphsonSolver:
                         f"(continuing with damped step alpha={alpha:.3g})."
                     )
 
-            mode_tag = "J" if rebuild else "LU-reuse"
+            mode_tag = "PTC" if use_ptc else ("J" if rebuild else "LU-reuse")
             _emit_solver_log(
                 f"Newton iter {it:3d}: ||R|| = {res_norm:.3e} "
                 f"(rel = {rel_norm:.3e}) alpha={alpha:.3g} [{mode_tag}]",
@@ -340,6 +450,42 @@ class NewtonRaphsonSolver:
             )
 
             u[free_dofs] += alpha * du_free
+            if mon is not None:
+                mon.record(
+                    iteration=it,
+                    phase="newton_ptc" if use_ptc else "newton",
+                    residual=res_norm,
+                    rel_residual=rel_norm,
+                    delta_u_rel=(alpha * du_norm) / u_scale,
+                    pseudo_dts=ctrl.pseudo_dts if use_ptc else None,
+                    relaxations=[alpha],
+                    linear_stats=[self.backend.last_solve_stats],
+                    u=u,
+                )
+            it += 1
+
+        if stopped_gracefully:
+            R_stop = self.assembler.assemble_residual(u=u, time=time)
+            final_norm = float(np.linalg.norm(R_stop[free_dofs]))
+            norms.append(final_norm)
+            final_rel = final_norm / max(ref_norm or final_norm, 1e-30)
+            if mon is not None:
+                mon.finalize(
+                    state="stopped_gracefully",
+                    iteration=it,
+                    residual=final_norm,
+                    rel_residual=final_rel,
+                    u=u,
+                    note="control.json stop_gracefully",
+                )
+            self.last_info = NewtonInfo(
+                converged=False,
+                iterations=it,
+                residual_norms=norms,
+                jacobian_builds=jacobian_builds,
+                stopped_gracefully=True,
+            )
+            return u
 
         # Final check after last update
         R_final = self.assembler.assemble_residual(u=u, time=time)
@@ -347,23 +493,31 @@ class NewtonRaphsonSolver:
         norms.append(final_norm)
         final_rel = final_norm / ref_norm if ref_norm is not None else final_norm
         if callback is not None:
-            callback(self.max_iter, final_norm, u.copy())
-        converged = _is_residual_converged(final_norm, ref_norm, self.atol, self.rtol, self.max_iter)
+            callback(active_max_iter, final_norm, u.copy())
+        converged = _is_residual_converged(final_norm, ref_norm, active_atol, active_rtol, active_max_iter)
         status = "converged" if converged else "FAILED"
         _emit_solver_log(
-            f"Newton iter {self.max_iter:3d}: ||R|| = {final_norm:.3e} "
+            f"Newton iter {active_max_iter:3d}: ||R|| = {final_norm:.3e} "
             f"(rel = {final_rel:.3e}) [{status}]",
             self.verbose,
         )
+        if mon is not None:
+            mon.finalize(
+                state="converged" if converged else "failed",
+                iteration=active_max_iter,
+                residual=final_norm,
+                rel_residual=final_rel,
+                u=u,
+            )
         self.last_info = NewtonInfo(
             converged=converged,
-            iterations=self.max_iter,
+            iterations=active_max_iter,
             residual_norms=norms,
             jacobian_builds=jacobian_builds,
         )
         if not converged:
             raise RuntimeError(
-                f"Newton-Raphson failed to converge in {self.max_iter} iterations "
+                f"Newton-Raphson failed to converge in {active_max_iter} iterations "
                 f"(final residual={final_norm:.3e})."
             )
         return u
@@ -387,9 +541,14 @@ class TransientSolver:
         atol: float = 1e-10,
         line_search: bool = False,
         strict_convergence: bool = True,
+        monitor: Optional[SolverMonitor] = None,
+        monitor_dir: Optional[Union[str, Path]] = None,
+        telemetry_format: TelemetryFormat = "both",
+        qoi_fn: Optional[Callable[[NDArray[np.float64]], Mapping[str, float]]] = None,
+        checkpoint_fn: Optional[Callable[[NDArray[np.float64], int], None]] = None,
         verbose: bool = True,
     ) -> None:
-        """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson) and logging."""
+        """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson) and monitoring."""
         if not (0.0 < theta <= 1.0):
             raise ValueError(f"theta must be in (0, 1], got {theta}.")
         if max_newton_iter < 1:
@@ -405,6 +564,11 @@ class TransientSolver:
         self.atol = float(atol)
         self.line_search = bool(line_search)
         self.strict_convergence = bool(strict_convergence)
+        self.monitor = monitor
+        self.monitor_dir = monitor_dir
+        self.telemetry_format: TelemetryFormat = telemetry_format
+        self.qoi_fn = qoi_fn
+        self.checkpoint_fn = checkpoint_fn
         self.verbose = bool(verbose)
         self.last_info: Optional[TransientInfo] = None
 
@@ -466,6 +630,15 @@ class TransientSolver:
         step_residuals: List[float] = []
         all_converged = True
         first_failed_step: Optional[int] = None
+        stopped_gracefully = False
+        mon = resolve_monitor(
+            self.monitor,
+            self.monitor_dir,
+            self.telemetry_format,
+            self.qoi_fn,
+            self.checkpoint_fn,
+            solver_name="TransientSolver",
+        )
         if callback is not None:
             callback(0, float(t0), u_curr.copy())
 
@@ -610,12 +783,41 @@ class TransientSolver:
             snapshots.append(u_curr.copy())
             if callback is not None:
                 callback(step_idx, float(t_new), u_curr.copy())
+            if mon is not None:
+                last_r = step_residuals[-1] if step_residuals else 0.0
+                mon.record(
+                    iteration=step_idx,
+                    phase="transient",
+                    residual=last_r,
+                    rel_residual=last_r / max(step_residuals[0] if step_residuals else 1.0, 1e-30),
+                    sim_time=float(t_new),
+                    dt=float(actual_dt),
+                    linear_stats=[self.backend.last_solve_stats],
+                    u=u_curr,
+                )
+                overrides = mon.poll_controls()
+                if overrides:
+                    mon.maybe_checkpoint(u_curr, step_idx, overrides)
+                    _emit_solver_log(f"  [control] applied live overrides: {sorted(overrides.keys())}", self.verbose)
+                    if overrides.get("stop_gracefully"):
+                        stopped_gracefully = True
+                        break
 
+        if mon is not None:
+            last_r = step_residuals[-1] if step_residuals else 0.0
+            mon.finalize(
+                state="stopped_gracefully" if stopped_gracefully else ("converged" if all_converged else "failed"),
+                iteration=len(step_residuals),
+                residual=last_r,
+                rel_residual=last_r / max(step_residuals[0] if step_residuals else 1.0, 1e-30),
+                u=u_curr,
+            )
         self.last_info = TransientInfo(
-            converged=all_converged,
+            converged=all_converged and not stopped_gracefully,
             step_iterations=step_iterations,
             step_residuals=step_residuals,
             failed_step=first_failed_step,
+            stopped_gracefully=stopped_gracefully,
         )
         return np.array(times, dtype=np.float64), snapshots
 

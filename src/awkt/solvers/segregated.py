@@ -17,13 +17,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
 from awkt.assembly.assembler import Assembler
 from awkt.dof.fields import DirichletBC
-from awkt.solvers.backends import LinearBackend, SciPyBackend
+from awkt.solvers.backends import LinearBackend, LinearSolveStats, SciPyBackend
+from awkt.solvers.continuation import ContinuationController
+from awkt.solvers.monitor import SolverMonitor, TelemetryFormat, resolve_monitor
 from awkt.solvers.problem import (
     _check_pressure_nullspace_warning,
     _emit_solver_log,
@@ -38,6 +41,7 @@ class SegregatedInfo:
     converged: bool
     iterations: int
     residual_norms: List[float] = field(default_factory=list)
+    stopped_gracefully: bool = False
 
 
 class SegregatedCoupledSolver:
@@ -59,7 +63,7 @@ class SegregatedCoupledSolver:
         rtol: float = 1e-7,
         atol: float = 1e-9,
         relaxations: Optional[Sequence[float]] = None,
-        pseudo_dts: Optional[Sequence[Optional[float]]] = None,
+        pseudo_dts: Optional[Union[Literal["auto"], Sequence[Optional[Union[float, Literal["auto"]]]]]] = None,
         inner_iters: Optional[Sequence[int]] = None,
         field_bounds: Optional[Mapping[str, Tuple[Optional[float], Optional[float]]]] = None,
         adaptive_relaxation: bool = False,
@@ -68,6 +72,11 @@ class SegregatedCoupledSolver:
         min_relaxation_scale: float = 0.15,
         warmup_groups: Optional[Sequence[int]] = None,
         warmup_iters: int = 0,
+        monitor: Optional[SolverMonitor] = None,
+        monitor_dir: Optional[Union[str, Path]] = None,
+        telemetry_format: TelemetryFormat = "both",
+        qoi_fn: Optional[Callable[[NDArray[np.float64]], Mapping[str, float]]] = None,
+        checkpoint_fn: Optional[Callable[[NDArray[np.float64], int], None]] = None,
         verbose: bool = True,
     ) -> None:
         """Configure segregated field groups, per-group backends, relaxation, and damping."""
@@ -132,14 +141,31 @@ class SegregatedCoupledSolver:
         else:
             rel_list = [1.0] * n_grp
 
-        if pseudo_dts is not None:
+        auto_pdt_flags: List[bool] = [False] * n_grp
+        if isinstance(pseudo_dts, str):
+            if pseudo_dts.lower() != "auto":
+                raise ValueError(f"pseudo_dts string must be 'auto', got {pseudo_dts!r}.")
+            pdt_list: List[Optional[float]] = [None] * n_grp
+            auto_pdt_flags = [True] * n_grp
+        elif pseudo_dts is not None:
             if len(pseudo_dts) != n_grp:
                 raise ValueError(
                     f"Length of pseudo_dts ({len(pseudo_dts)}) must match field_groups ({n_grp})."
                 )
-            pdt_list = [float(dt) if dt is not None else None for dt in pseudo_dts]
-            if any(dt is not None and dt <= 0.0 for dt in pdt_list):
-                raise ValueError(f"All non-None pseudo_dts must be > 0, got {pdt_list}.")
+            pdt_list = []
+            for idx, dt in enumerate(pseudo_dts):
+                if isinstance(dt, str):
+                    if dt.lower() != "auto":
+                        raise ValueError(f"pseudo_dts[{idx}] string must be 'auto', got {dt!r}.")
+                    pdt_list.append(None)
+                    auto_pdt_flags[idx] = True
+                elif dt is None:
+                    pdt_list.append(None)
+                else:
+                    val = float(dt)
+                    if val <= 0.0:
+                        raise ValueError(f"All non-None pseudo_dts must be > 0, got {val}.")
+                    pdt_list.append(val)
         else:
             pdt_list = [None] * n_grp
 
@@ -174,6 +200,7 @@ class SegregatedCoupledSolver:
         self.atol = float(atol)
         self.relaxations = rel_list
         self.pseudo_dts = pdt_list
+        self._auto_pdt_flags = auto_pdt_flags
         self.inner_iters = in_list
         self.field_bounds = bounds_dict
         self.adaptive_relaxation = bool(adaptive_relaxation)
@@ -182,6 +209,11 @@ class SegregatedCoupledSolver:
         self.min_relaxation_scale = float(min_relaxation_scale)
         self.warmup_groups = norm_warmup_groups
         self.warmup_iters = int(warmup_iters)
+        self.monitor = monitor
+        self.monitor_dir = monitor_dir
+        self.telemetry_format: TelemetryFormat = telemetry_format
+        self.qoi_fn = qoi_fn
+        self.checkpoint_fn = checkpoint_fn
         self.verbose = bool(verbose)
         self.last_info: Optional[SegregatedInfo] = None
 
@@ -232,28 +264,72 @@ class SegregatedCoupledSolver:
         free_mask = np.zeros(n_dofs, dtype=bool)
         free_mask[free_dofs] = True
         group_dofs = [self._group_free_dofs(grp, free_mask) for grp in self.field_groups]
-        M_global = (
-            self.assembler.assemble_mass(u=u, time=time)
-            if any(dt is not None for dt in self.pseudo_dts)
-            else None
+        needs_mass = any(dt is not None for dt in self.pseudo_dts) or any(self._auto_pdt_flags)
+        M_global = self.assembler.assemble_mass(u=u, time=time) if needs_mass else None
+
+        ctrl = ContinuationController(
+            n_groups=len(self.field_groups),
+            pseudo_dts=list(self.pseudo_dts),
+            relaxations=list(self.relaxations),
+            auto_init=list(self._auto_pdt_flags),
+            growth_tol=self.growth_tol,
+            min_relaxation_scale=self.min_relaxation_scale,
+        )
+        mon = resolve_monitor(
+            self.monitor,
+            self.monitor_dir,
+            self.telemetry_format,
+            self.qoi_fn,
+            self.checkpoint_fn,
+            solver_name="SegregatedCoupledSolver",
         )
 
         ref_norm: Optional[float] = None
         history: List[float] = []
         converged = False
-        adapt_scale = 1.0
-        pdt_scale = 1.0
+        stopped_gracefully = False
+        active_max_iter = self.max_iter
+        active_rtol = self.rtol
+        active_atol = self.atol
+        last_group_stats: List[Optional[LinearSolveStats]] = [None] * len(self.field_groups)
+
+        def _apply_live_controls(u_vec: NDArray[np.float64], step_idx: int) -> bool:
+            nonlocal active_max_iter, active_rtol, active_atol, M_global
+            if mon is None:
+                return False
+            overrides = mon.poll_controls()
+            if not overrides:
+                return False
+            if "pseudo_dts" in overrides and isinstance(overrides["pseudo_dts"], list):
+                ctrl.apply_overrides(pseudo_dts=overrides["pseudo_dts"])
+                if M_global is None and any(v is not None for v in ctrl.pseudo_dts):
+                    M_global = self.assembler.assemble_mass(u=u_vec, time=time)
+            elif "pseudo_dt" in overrides:
+                ctrl.apply_overrides(pseudo_dts=[overrides["pseudo_dt"]])
+                if M_global is None and any(v is not None for v in ctrl.pseudo_dts):
+                    M_global = self.assembler.assemble_mass(u=u_vec, time=time)
+            if "relaxations" in overrides and isinstance(overrides["relaxations"], list):
+                ctrl.apply_overrides(relaxations=overrides["relaxations"])
+            elif "relaxation" in overrides:
+                ctrl.apply_overrides(relaxations=[overrides["relaxation"]])
+            if "max_iter" in overrides:
+                active_max_iter = max(1, int(overrides["max_iter"]))
+            if "rtol" in overrides:
+                active_rtol = float(overrides["rtol"])
+            if "atol" in overrides:
+                active_atol = float(overrides["atol"])
+            mon.maybe_checkpoint(u_vec, step_idx, overrides)
+            _emit_solver_log(f"  [control] applied live overrides: {sorted(overrides.keys())}", self.verbose)
+            return bool(overrides.get("stop_gracefully", False))
 
         def _solve_group_step(
             u_vec: NDArray[np.float64],
             grp_idx: int,
             eff_relax: float,
-            eff_pdt_scale: float,
         ) -> float:
             """Execute ``inner_iters[grp_idx]`` Newton updates for one field group."""
             grp = self.field_groups[grp_idx]
             g_dofs = group_dofs[grp_idx]
-            p_dt_base = self.pseudo_dts[grp_idx]
             n_in = self.inner_iters[grp_idx]
             grp_backend = self.backends[grp_idx]
             if g_dofs.size == 0:
@@ -265,9 +341,8 @@ class SegregatedCoupledSolver:
                 r_g = R_cur[g_dofs]
                 M_gg = M_global[g_dofs, :][:, g_dofs] if M_global is not None else None
 
-                # Retry with stronger pseudo-time diagonal damping if adaptive_relaxation is enabled
-                max_tries = 3 if (self.adaptive_relaxation and p_dt_base is not None and M_gg is not None) else 1
-                p_dt_try = (p_dt_base * eff_pdt_scale) if p_dt_base is not None else None
+                p_dt_try = ctrl.initialize_group_dt(grp_idx, J_gg_base, M_gg)
+                max_tries = 4 if (self.adaptive_relaxation and p_dt_try is not None and M_gg is not None) else 1
                 du_g: Optional[NDArray[np.float64]] = None
                 last_err: Optional[Exception] = None
                 for attempt in range(max_tries):
@@ -280,17 +355,25 @@ class SegregatedCoupledSolver:
                         du_g = grp_backend.solve_linear(J_gg, -r_g)
                         if not np.all(np.isfinite(du_g)):
                             raise RuntimeError(f"Non-finite linear update in group {grp}.")
+                        last_group_stats[grp_idx] = grp_backend.last_solve_stats
+                        if self.adaptive_relaxation:
+                            msg = ctrl.on_linear_success(grp_idx, grp_backend.last_solve_stats)
+                            if msg:
+                                _emit_solver_log(f"  [adaptive] {msg}", self.verbose)
                         break
                     except RuntimeError as exc:
                         last_err = exc
-                        if attempt + 1 < max_tries and p_dt_try is not None:
-                            p_dt_try *= 0.25
-                            _emit_solver_log(
-                                f"  [adaptive] group {grp} linear solve failed; retrying with pseudo_dt={p_dt_try:.3e}",
-                                self.verbose,
-                            )
-                        else:
-                            raise
+                        last_group_stats[grp_idx] = grp_backend.last_solve_stats
+                        if attempt + 1 < max_tries and self.adaptive_relaxation:
+                            new_dt, can_retry = ctrl.on_linear_failure(grp_idx)
+                            if can_retry and new_dt is not None:
+                                p_dt_try = new_dt
+                                _emit_solver_log(
+                                    f"  [adaptive] group {grp} linear solve failed; retrying with persistent pseudo_dt={p_dt_try:.3e}",
+                                    self.verbose,
+                                )
+                                continue
+                        raise
                 if du_g is None:
                     assert last_err is not None
                     raise last_err
@@ -303,20 +386,41 @@ class SegregatedCoupledSolver:
         # Optional frozen-field warm-up sweeps (e.g., relax (v, p) into refined no-slip walls first)
         if self.warmup_iters > 0 and self.warmup_groups:
             for w_it in range(self.warmup_iters):
+                if _apply_live_controls(u, w_it):
+                    stopped_gracefully = True
+                    break
                 for g_idx in self.warmup_groups:
-                    _solve_group_step(u, g_idx, self.relaxations[g_idx], 1.0)
+                    _solve_group_step(u, g_idx, ctrl.effective_relaxation(g_idx, 1.0))
                 R_w = self.assembler.assemble_residual(u=u, time=time)
                 rw_norm = float(np.linalg.norm(R_w[free_dofs]))
                 _emit_solver_log(
                     f"Segregated warmup {w_it:2d}: ||R|| = {rw_norm:.3e}",
                     self.verbose,
                 )
+                if mon is not None:
+                    mon.record(
+                        iteration=w_it,
+                        phase="warmup",
+                        residual=rw_norm,
+                        rel_residual=1.0,
+                        pseudo_dts=ctrl.pseudo_dts,
+                        relaxations=[ctrl.effective_relaxation(g) for g in range(len(self.field_groups))],
+                        linear_stats=last_group_stats,
+                        u=u,
+                    )
 
-        for it in range(self.max_iter):
+        it = 0
+        while (not stopped_gracefully) and (it < active_max_iter):
+            if _apply_live_controls(u, it):
+                stopped_gracefully = True
+                break
+
             R_full = self.assembler.assemble_residual(u=u, time=time)
             rnorm = float(np.linalg.norm(R_full[free_dofs]))
             if not np.isfinite(rnorm):
                 history.append(rnorm)
+                if mon is not None:
+                    mon.finalize(state="failed", iteration=it, residual=rnorm, rel_residual=float("nan"), note="non-finite residual")
                 self.last_info = SegregatedInfo(converged=False, iterations=it, residual_norms=history)
                 raise RuntimeError(
                     f"SegregatedCoupledSolver aborted at iteration {it}: residual norm is non-finite ({rnorm})."
@@ -327,12 +431,20 @@ class SegregatedCoupledSolver:
             if callback is not None:
                 callback(it, rnorm, u.copy())
 
-            if _is_residual_converged(rnorm, ref_norm, self.atol, self.rtol, it):
+            if _is_residual_converged(rnorm, ref_norm, active_atol, active_rtol, it):
                 converged = True
                 _emit_solver_log(
                     f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / max(ref_norm, 1e-30):.3e}) [converged]",
                     self.verbose,
                 )
+                if mon is not None:
+                    mon.finalize(
+                        state="converged",
+                        iteration=it,
+                        residual=rnorm,
+                        rel_residual=rnorm / max(ref_norm, 1e-30),
+                        u=u,
+                    )
                 break
 
             ramp = (
@@ -340,15 +452,16 @@ class SegregatedCoupledSolver:
                 if (self.relaxation_ramp_iters > 0 and it < self.relaxation_ramp_iters)
                 else 1.0
             )
-            u_saved = u.copy() if self.adaptive_relaxation else None
+            u_saved = u.copy()
 
             step_norm_sq = 0.0
             for g_idx in range(len(self.field_groups)):
-                eff_rel = self.relaxations[g_idx] * ramp * adapt_scale
-                step_norm_sq += _solve_group_step(u, g_idx, eff_rel, pdt_scale)
+                eff_rel = ctrl.effective_relaxation(g_idx, ramp)
+                step_norm_sq += _solve_group_step(u, g_idx, eff_rel)
 
-            # Adaptive overshoot backtracking on outer sweep residual growth
-            if self.adaptive_relaxation and u_saved is not None:
+            note = ""
+            # Adaptive overshoot backtracking & SER continuation
+            if self.adaptive_relaxation:
                 R_trial = self.assembler.assemble_residual(u=u, time=time)
                 r_trial = float(np.linalg.norm(R_trial[free_dofs]))
                 if (not np.isfinite(r_trial)) or (r_trial > self.growth_tol * rnorm):
@@ -374,38 +487,101 @@ class SegregatedCoupledSolver:
                             break
                     if not accepted:
                         u = best_u
-                    adapt_scale = max(self.min_relaxation_scale, 0.5 * adapt_scale)
-                    pdt_scale = max(0.25, 0.5 * pdt_scale)
+                    ctrl.on_nonlinear_step(rnorm, r_trial, last_group_stats)
+                    note = f"overshoot_damped(trial={r_trial:.3e})"
                     _emit_solver_log(
                         f"  [adaptive] overshoot damped (trial={r_trial:.3e} > {self.growth_tol:.2f}*{rnorm:.3e}); "
-                        f"adapt_scale={adapt_scale:.2f}, pdt_scale={pdt_scale:.2f}",
+                        f"relax_scale={ctrl.relax_scale:.2f}, pseudo_dts={ctrl.pseudo_dts}",
                         self.verbose,
                     )
-                elif r_trial < rnorm:
-                    adapt_scale = min(1.0, 1.25 * adapt_scale)
-                    pdt_scale = min(1.0, 1.25 * pdt_scale)
+                else:
+                    status_tag = ctrl.on_nonlinear_step(rnorm, r_trial, last_group_stats)
+                    note = status_tag
 
             u_scale = max(float(np.linalg.norm(u[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
-            if np.sqrt(step_norm_sq) <= 1e-14 * u_scale and rnorm <= self.atol:
+            du_rel = float(np.linalg.norm(u[free_dofs] - u_saved[free_dofs])) / u_scale if free_dofs.size > 0 else 0.0
+
+            if mon is not None:
+                mon.record(
+                    iteration=it,
+                    phase="coupled",
+                    residual=rnorm,
+                    rel_residual=rnorm / max(ref_norm, 1e-30),
+                    delta_u_rel=du_rel,
+                    pseudo_dts=ctrl.pseudo_dts,
+                    relaxations=[ctrl.effective_relaxation(g, ramp) for g in range(len(self.field_groups))],
+                    linear_stats=last_group_stats,
+                    u=u,
+                    note=note,
+                )
+
+            if np.sqrt(step_norm_sq) <= 1e-14 * u_scale and rnorm <= active_atol:
                 converged = True
+                if mon is not None:
+                    mon.finalize(
+                        state="converged",
+                        iteration=it,
+                        residual=rnorm,
+                        rel_residual=rnorm / max(ref_norm, 1e-30),
+                        u=u,
+                    )
                 break
 
             _emit_solver_log(
                 f"Segregated iter {it:3d}: ||R|| = {rnorm:.3e} (rel = {rnorm / max(ref_norm, 1e-30):.3e})",
                 self.verbose,
             )
+            it += 1
+
+        if stopped_gracefully:
+            R_stop = self.assembler.assemble_residual(u=u, time=time)
+            rnorm = float(np.linalg.norm(R_stop[free_dofs]))
+            history.append(rnorm)
+            if mon is not None:
+                mon.finalize(
+                    state="stopped_gracefully",
+                    iteration=it,
+                    residual=rnorm,
+                    rel_residual=rnorm / max(ref_norm or rnorm, 1e-30),
+                    u=u,
+                    note="control.json stop_gracefully",
+                )
+            self.last_info = SegregatedInfo(
+                converged=False,
+                iterations=len(history) - 1,
+                residual_norms=history,
+                stopped_gracefully=True,
+            )
+            return u
 
         if not converged:
             R_final = self.assembler.assemble_residual(u=u, time=time)
             rnorm = float(np.linalg.norm(R_final[free_dofs]))
             history.append(rnorm)
             assert ref_norm is not None
-            if _is_residual_converged(rnorm, ref_norm, self.atol, self.rtol, self.max_iter):
+            if _is_residual_converged(rnorm, ref_norm, active_atol, active_rtol, active_max_iter):
                 converged = True
+                if mon is not None:
+                    mon.finalize(
+                        state="converged",
+                        iteration=active_max_iter,
+                        residual=rnorm,
+                        rel_residual=rnorm / max(ref_norm, 1e-30),
+                        u=u,
+                    )
             else:
-                self.last_info = SegregatedInfo(converged=False, iterations=self.max_iter, residual_norms=history)
+                if mon is not None:
+                    mon.finalize(
+                        state="failed",
+                        iteration=active_max_iter,
+                        residual=rnorm,
+                        rel_residual=rnorm / max(ref_norm, 1e-30),
+                        u=u,
+                        note="max_iter reached",
+                    )
+                self.last_info = SegregatedInfo(converged=False, iterations=active_max_iter, residual_norms=history)
                 raise RuntimeError(
-                    f"SegregatedCoupledSolver failed to converge in {self.max_iter} iterations "
+                    f"SegregatedCoupledSolver failed to converge in {active_max_iter} iterations "
                     f"(final residual={rnorm:.3e})."
                 )
 

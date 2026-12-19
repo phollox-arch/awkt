@@ -27,7 +27,7 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **Materials (`awkt.materials`)**: `MaterialDB` associating materials to `(domain_tag, weak_form)` pairs rather than geometry directly, built-in SI presets (`water`, `air`, `steel`, `aluminum`, `copper`), **20 cited temperature-dependent engineering solids** (`awkt.materials.solids` from NIST/Eurocode/TPRC with analytic PCHIP `d/dT` tangents), 1D & multidimensional `TabulatedProperty`/`NDTabulatedProperty` + CSV loader, field-dependent properties, and `CoolProp`-backed thermodynamic/transport properties.
 - **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady/transient Navier–Stokes (`IncompressibleNavierStokesForm`), rotating-frame `MRFNavierStokesForm`, non-Newtonian rheology, turbulence modeling (`LESNavierStokesForm` Smagorinsky/WALE/Vreman, `RANSNavierStokesForm`, `SpalartAllmarasForm`, `KOmegaSSTForm`, `TurbulentWallLawBCForm`), per-element (DG0) 2nd-order tensor transport, structural beams/pipes/shells, radiation, electromagnetics, and mixed boundary conditions.
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
-- **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver`, `TransientSolver`, `SegregatedCoupledSolver`, `SciPyBackend` (`spsolve`, iterative Krylov, symmetric & non-symmetric shift-invert `EigenSolver` including DAE hydrodynamic stability `solve_stability`), and `PETScBackend` / `SLEPc` support behind a unified `LinearBackend`, vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver` (with optional `pseudo_dt="auto"` PTC/SER), `TransientSolver`, `SegregatedCoupledSolver` (per-group backends, `ContinuationController`, `pseudo_dts="auto"`), headless `SolverMonitor` (`telemetry.jsonl`/`telemetry.csv`, `status.json`, live `control.json` steering), `SciPyBackend` & `PETScBackend` (`LinearSolveStats`, `EigenSolver`, `solve_stability`), vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
 
 ## Requirements & Platform Support
 
@@ -81,25 +81,24 @@ Features are grouped by implementation horizon and rated by **Feasibility** (fit
 
 | # | Feature | Feasibility | Effort | Scope & Technical Notes |
 |---:|---|:---:|:---:|---|
-| 1 | **Adaptive Continuation Controller, Live Telemetry & Headless Steering** | 5/5 | 2/5 (Low–Med) | Unified PTC/SER controller across `SegregatedCoupledSolver`, `NewtonRaphsonSolver`, and `TransientSolver` (`pseudo_dts="auto"`, backend `LinearSolveStats` pre-emptive diagonal-dominance control, persistent per-group adaptation, and limit-cycle/sanity checks), plus VPS-friendly `telemetry.jsonl` monitoring (for remote/mobile plotting) and hot-reloaded `control.json` steering (live parameter overrides, on-demand VTU checkpoints, graceful early stop). |
-| 2 | **Adaptive time-stepping & temporal error control** (`TransientSolver`) | 5/5 | 2/5 (Low–Med) | Automatic `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations. |
+| 1 | **Adaptive time-stepping & temporal error control** (`TransientSolver`) | 5/5 | 2/5 (Low–Med) | Automatic `dt` selection with `dt_min`/`dt_max` bounds, PI / step-doubling or embedded temporal error estimation, and automatic step rejection/halving upon slow or failed nonlinear iterations. |
 
 ### Mid-Term Capabilities
 
 | # | Feature | Feasibility | Effort | Scope & Technical Notes |
 |---:|---|:---:|:---:|---|
-| 3 | **Finite-Time Lyapunov Exponents (FTLE)** | 4/5 | 2.5/5 (Med) | Lagrangian RK4 particle advection over transient velocity snapshots + Cauchy–Green strain eigenvalues, with Numba-accelerated unstructured point location. |
-| 4 | **IMEX / operator-splitting time integration** | 4/5 | 3/5 (Med) | Mixed implicit/explicit schemes and fractional-step Navier–Stokes (Chorin–Temam / rotational incremental pressure correction). |
-| 5 | **Spectral elements (GLL)** | 4/5 | 3/5 (Med) | Arbitrary-order tensor-product Gauss–Lobatto–Legendre basis and quadrature built on AWKT's `ReferenceElement` and `QuadratureRule` abstractions, with optional sum-factorization. |
-| 6 | **JIT-compiled materials & Numba weak-form kernels** | 4/5 | 3.5/5 (Med–High) | `@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes (extending the cached `CoolProp` table optimization). |
-| 7 | **Discontinuous Galerkin (DG) for transport** | 4/5 | 3.5/5 (Med–High) | Higher-order ($p \ge 1$) element-local discontinuous `DOFManager` numbering, upwind / Lax–Friedrichs / SIPG interior-facet fluxes, and slope limiters for steep gradients/shocks. |
+| 2 | **Finite-Time Lyapunov Exponents (FTLE)** | 4/5 | 2.5/5 (Med) | Lagrangian RK4 particle advection over transient velocity snapshots + Cauchy–Green strain eigenvalues, with Numba-accelerated unstructured point location. |
+| 3 | **IMEX / operator-splitting time integration** | 4/5 | 3/5 (Med) | Mixed implicit/explicit schemes and fractional-step Navier–Stokes (Chorin–Temam / rotational incremental pressure correction). |
+| 4 | **Spectral elements (GLL)** | 4/5 | 3/5 (Med) | Arbitrary-order tensor-product Gauss–Lobatto–Legendre basis and quadrature built on AWKT's `ReferenceElement` and `QuadratureRule` abstractions, with optional sum-factorization. |
+| 5 | **JIT-compiled materials & Numba weak-form kernels** | 4/5 | 3.5/5 (Med–High) | `@njit` / `@cfunc` protocol for user-defined field-dependent material laws and compiled quadrature-point weak-form loops to eliminate Python-side assembly overhead on large 3D meshes (extending the cached `CoolProp` table optimization). |
+| 6 | **Discontinuous Galerkin (DG) for transport** | 4/5 | 3.5/5 (Med–High) | Higher-order ($p \ge 1$) element-local discontinuous `DOFManager` numbering, upwind / Lax–Friedrichs / SIPG interior-facet fluxes, and slope limiters for steep gradients/shocks. |
 
 ### Long-Term Milestones
 
 | # | Feature | Feasibility | Effort | Scope & Technical Notes |
 |---:|---|:---:|:---:|---|
-| 8 | **Reacting flows & chemical kinetics** | 3.5/5 | 4/5 (High) | Multi-species transport, stoichiometric heat release via `chemicals` combustion/reaction data, Arrhenius rates, operator-split stiff ODE sub-stepping, and optional `Cantera` mechanisms. |
-| 9 | **General N-phase multiphase, interface tracking & poro-viscoelasticity** | 3/5 | 4.5/5 (High) | Volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & Darcy–Brinkman coupling, VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage. |
-| 10 | **Solution-driven AMR & dynamic remeshing** | 2.5/5 | 5/5 (Very High) | Error estimators, hanging-node constraints or conforming simplex bisection for shocks/steep gradients, ALE mesh motion, and dynamic remeshing with conservative field transfer. |
+| 7 | **Reacting flows & chemical kinetics** | 3.5/5 | 4/5 (High) | Multi-species transport, stoichiometric heat release via `chemicals` combustion/reaction data, Arrhenius rates, operator-split stiff ODE sub-stepping, and optional `Cantera` mechanisms. |
+| 8 | **General N-phase multiphase, interface tracking & poro-viscoelasticity** | 3/5 | 4.5/5 (High) | Volume-fraction transport, interphase mass/heat/species transfer, Euler–Euler & Darcy–Brinkman coupling, VOF / Level-Set / phase-field swelling, finite-strain viscoelasticity, and continuum damage. |
+| 9 | **Solution-driven AMR & dynamic remeshing** | 2.5/5 | 5/5 (Very High) | Error estimators, hanging-node constraints or conforming simplex bisection for shocks/steep gradients, ALE mesh motion, and dynamic remeshing with conservative field transfer. |
 
 
