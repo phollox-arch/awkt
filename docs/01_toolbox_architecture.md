@@ -44,6 +44,10 @@ Meshes can be constructed programmatically or imported from Gmsh `.msh` files vi
 Built-in presets via `MaterialDB.with_defaults([...])` cover `"water"`, `"air"`, `"steel"`, `"aluminum"`, and `"copper"`. When `CoolProp` is installed:
 - `add_coolprop_material(...)` wraps single-phase `PropsSI` lookups in `(T, P)` or `(H, P)` space.
 - `add_coolprop_boiling_material(...)` provides two-phase-safe `(H, P)` properties (`rho`, `mu`, `k`, `cp`, `T`, `quality`, `phase`) with optional `enthalpy_smoothing` across saturation boundaries.
+- **Temperature-dependent solid catalog, N-D interpolators & CSV loader (`awkt.materials.solids`)**:
+  - `add_solid_material(mdb, "stainless_steel_304", ...)` / `make_solid_material(...)` provides **20 cited, public-domain/open-standard engineering solids** (NIST Cryogenics, Eurocode 2/3 EN 1992-1-2 & EN 1993-1-2, Touloukian TPRC) with `k(T)`, `cp(T)`, `E(T)`, `alpha(T)`, `rho`, `nu`, and registered exact PCHIP `d/dT` derivatives for quadratic Newton convergence (or `constant_at_T=...` for linear/isothermal runs).
+  - `TabulatedProperty` (1D monotone PCHIP / linear with `out_of_range="clamp_warn"|"clamp"|"raise"`) and `NDTabulatedProperty` (multidimensional rectilinear-grid `RegularGridInterpolator` or scattered `LinearNDInterpolator` with nearest-neighbor fallback).
+  - `load_solid_material_csv(path, ...)` and `load_tabulated_property_csv(path, ...)` import custom 1D or N-D CSV property tables (with `# key: value` metadata headers) directly into `MaterialDB`.
 
 ---
 
