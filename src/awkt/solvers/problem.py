@@ -101,6 +101,9 @@ class TransientInfo:
     converged: bool
     step_iterations: List[int] = field(default_factory=list)
     step_residuals: List[float] = field(default_factory=list)
+    step_dts: List[float] = field(default_factory=list)
+    step_errors: List[float] = field(default_factory=list)
+    n_rejected_steps: int = 0
     failed_step: Optional[int] = None
     stopped_gracefully: bool = False
 
@@ -541,6 +544,14 @@ class TransientSolver:
         atol: float = 1e-10,
         line_search: bool = False,
         strict_convergence: bool = True,
+        adaptive: bool = False,
+        dt_min: Optional[float] = None,
+        dt_max: Optional[float] = None,
+        time_rtol: float = 1e-3,
+        time_atol: float = 1e-6,
+        error_estimator: Literal["predictor_corrector", "step_doubling"] = "predictor_corrector",
+        error_fields: Optional[Sequence[str]] = None,
+        max_rejections: int = 12,
         monitor: Optional[SolverMonitor] = None,
         monitor_dir: Optional[Union[str, Path]] = None,
         telemetry_format: TelemetryFormat = "both",
@@ -548,13 +559,34 @@ class TransientSolver:
         checkpoint_fn: Optional[Callable[[NDArray[np.float64], int], None]] = None,
         verbose: bool = True,
     ) -> None:
-        """Configure theta-method integration (1.0=Backward Euler, 0.5=Crank-Nicolson) and monitoring."""
+        """Configure theta-method integration, optional adaptive time-stepping, and monitoring."""
         if not (0.0 < theta <= 1.0):
             raise ValueError(f"theta must be in (0, 1], got {theta}.")
         if max_newton_iter < 1:
             raise ValueError(f"max_newton_iter must be >= 1, got {max_newton_iter}.")
         if rtol <= 0.0 or atol <= 0.0:
             raise ValueError(f"rtol and atol must be > 0, got rtol={rtol}, atol={atol}.")
+        if time_rtol <= 0.0 or time_atol <= 0.0:
+            raise ValueError(f"time_rtol and time_atol must be > 0, got {time_rtol}, {time_atol}.")
+        if dt_min is not None and dt_min <= 0.0:
+            raise ValueError(f"dt_min must be > 0, got {dt_min}.")
+        if dt_max is not None and dt_max <= 0.0:
+            raise ValueError(f"dt_max must be > 0, got {dt_max}.")
+        if dt_min is not None and dt_max is not None and dt_min > dt_max:
+            raise ValueError(f"dt_min ({dt_min}) must be <= dt_max ({dt_max}).")
+        est_norm = error_estimator.lower()
+        if est_norm not in ("predictor_corrector", "step_doubling"):
+            raise ValueError(
+                f"error_estimator must be 'predictor_corrector' or 'step_doubling'; got {error_estimator!r}."
+            )
+        if max_rejections < 1:
+            raise ValueError(f"max_rejections must be >= 1, got {max_rejections}.")
+        if error_fields is not None:
+            known = set(assembler.dof_manager.fields.keys())
+            for fname in error_fields:
+                if fname not in known:
+                    raise ValueError(f"Unknown field {fname!r} in error_fields; available: {sorted(known)}.")
+
         self.assembler = assembler
         self.backend: LinearBackend = backend if backend is not None else SciPyBackend()
         self.theta = float(theta)
@@ -564,6 +596,14 @@ class TransientSolver:
         self.atol = float(atol)
         self.line_search = bool(line_search)
         self.strict_convergence = bool(strict_convergence)
+        self.adaptive = bool(adaptive)
+        self.dt_min = None if dt_min is None else float(dt_min)
+        self.dt_max = None if dt_max is None else float(dt_max)
+        self.time_rtol = float(time_rtol)
+        self.time_atol = float(time_atol)
+        self.error_estimator: str = est_norm
+        self.error_fields: Optional[Tuple[str, ...]] = None if error_fields is None else tuple(error_fields)
+        self.max_rejections = int(max_rejections)
         self.monitor = monitor
         self.monitor_dir = monitor_dir
         self.telemetry_format: TelemetryFormat = telemetry_format
@@ -571,6 +611,152 @@ class TransientSolver:
         self.checkpoint_fn = checkpoint_fn
         self.verbose = bool(verbose)
         self.last_info: Optional[TransientInfo] = None
+
+    def _take_single_step(
+        self,
+        u_curr: NDArray[np.float64],
+        t_old: float,
+        step_dt: float,
+        M: sp.csr_matrix,
+        mass_is_dynamic: bool,
+        bcs: Sequence[DirichletBC],
+        *,
+        step_label: str = "",
+        u_guess: Optional[NDArray[np.float64]] = None,
+        allow_linear_failure: bool = False,
+    ) -> Tuple[NDArray[np.float64], int, float, bool, sp.csr_matrix]:
+        """Advance one implicit theta-step from ``t_old`` to ``t_old + step_dt``."""
+        theta = self.theta
+        inv_dt = 1.0 / step_dt
+        t_new = t_old + step_dt
+        if mass_is_dynamic:
+            t_mass = t_old + theta * step_dt
+            M = self.assembler.assemble_mass(u=u_curr, time=t_mass)
+
+        R_old = self.assembler.assemble_residual(u=u_curr, time=t_old) if theta < 1.0 else None
+        d_dofs, d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=t_new)
+
+        if not self.nonlinear:
+            J_new, R_new0 = self.assembler.assemble_system(u=np.zeros_like(u_curr), time=t_new)
+            A = (inv_dt * M + theta * J_new).tocsr()
+            rhs = inv_dt * (M @ u_curr) - theta * R_new0
+            if R_old is not None:
+                rhs -= (1.0 - theta) * R_old
+
+            A_ff, rhs_eff, _, _, _ = self.assembler.apply_dirichlet_elimination(
+                A, rhs, bcs=bcs, time=t_new, lifting=True
+            )
+            try:
+                u_free = self.backend.solve_linear(A_ff, rhs_eff)
+            except RuntimeError:
+                if allow_linear_failure:
+                    return u_curr.copy(), 1, float("nan"), False, M
+                raise
+            if not np.all(np.isfinite(u_free)):
+                if allow_linear_failure:
+                    return u_curr.copy(), 1, float("nan"), False, M
+                raise RuntimeError(
+                    f"TransientSolver {step_label} (t={t_new:.6g}) failed: "
+                    "linear solve produced non-finite values."
+                )
+            u_next = self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
+            lin_res = float(np.linalg.norm(A_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0
+            return u_next, 1, lin_res, True, M
+
+        u_next = u_curr.copy() if u_guess is None else u_guess.copy()
+        if d_dofs.size > 0:
+            u_next[d_dofs] = d_vals
+        ref_norm: Optional[float] = None
+        gnorm = 0.0
+        newton_iters = 0
+        step_converged = False
+        for it in range(self.max_newton_iter):
+            J_new, R_new = self.assembler.assemble_system(
+                u=u_next, time=t_new, u_prev=u_curr, dt=step_dt
+            )
+            G = inv_dt * (M @ (u_next - u_curr)) + theta * R_new
+            if R_old is not None:
+                G += (1.0 - theta) * R_old
+            g_free = G[free_dofs]
+            gnorm = float(np.linalg.norm(g_free))
+            newton_iters = it
+            if not np.isfinite(gnorm):
+                step_converged = False
+                break
+            if ref_norm is None:
+                ref_norm = gnorm
+            if _is_residual_converged(gnorm, ref_norm, self.atol, self.rtol, it):
+                step_converged = True
+                break
+            J_G = (inv_dt * M + theta * J_new).tocsr()
+            J_ff = J_G[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J_G
+            try:
+                du_free = self.backend.solve_linear(J_ff, -g_free)
+            except RuntimeError:
+                if allow_linear_failure:
+                    return u_curr.copy(), it + 1, float("nan"), False, M
+                raise
+            if not np.all(np.isfinite(du_free)):
+                gnorm = float("nan")
+                step_converged = False
+                break
+            du_norm = float(np.linalg.norm(du_free)) if du_free.size > 0 else 0.0
+            u_scale = max(float(np.linalg.norm(u_next[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
+            if du_norm <= 1e-14 * u_scale and gnorm <= self.atol:
+                u_next[free_dofs] += du_free
+                step_converged = True
+                break
+            alpha = 1.0
+            if self.line_search:
+                improved = False
+                for _ in range(8):
+                    u_try = u_next.copy()
+                    u_try[free_dofs] += alpha * du_free
+                    R_try = self.assembler.assemble_residual(
+                        u=u_try, time=t_new, u_prev=u_curr, dt=step_dt
+                    )
+                    G_try = inv_dt * (M @ (u_try - u_curr)) + theta * R_try
+                    if R_old is not None:
+                        G_try += (1.0 - theta) * R_old
+                    if float(np.linalg.norm(G_try[free_dofs])) < gnorm:
+                        improved = True
+                        break
+                    alpha *= 0.5
+                if not improved:
+                    _SOLVER_LOGGER.warning(
+                        f"TransientSolver line search did not decrease ||G|| at {step_label}, "
+                        f"Newton iter {it} (continuing with damped step alpha={alpha:.3g})."
+                    )
+            u_next[free_dofs] += alpha * du_free
+
+        if not step_converged and np.isfinite(gnorm):
+            R_final = self.assembler.assemble_residual(
+                u=u_next, time=t_new, u_prev=u_curr, dt=step_dt
+            )
+            G_final = inv_dt * (M @ (u_next - u_curr)) + theta * R_final
+            if R_old is not None:
+                G_final += (1.0 - theta) * R_old
+            gnorm = float(np.linalg.norm(G_final[free_dofs]))
+            newton_iters = self.max_newton_iter
+            step_converged = _is_residual_converged(
+                gnorm, ref_norm, self.atol, self.rtol, self.max_newton_iter
+            )
+        return u_next, newton_iters, gnorm, step_converged, M
+
+    def _compute_temporal_error_norm(
+        self,
+        err_vec: NDArray[np.float64],
+        u_prev: NDArray[np.float64],
+        u_next: NDArray[np.float64],
+        diff_mask: NDArray[np.bool_],
+        time_rtol: float,
+    ) -> float:
+        """Weighted RMS temporal error norm restricted to differential DOFs."""
+        if not np.any(diff_mask):
+            return 0.0
+        scale = self.time_atol + time_rtol * np.maximum(np.abs(u_prev[diff_mask]), np.abs(u_next[diff_mask]))
+        ratio = err_vec[diff_mask] / np.maximum(scale, 1e-30)
+        return float(np.sqrt(np.mean(ratio * ratio)))
 
     def solve(
         self,
@@ -628,6 +814,9 @@ class TransientSolver:
         snapshots = [u_curr.copy()]
         step_iterations: List[int] = []
         step_residuals: List[float] = []
+        step_dts: List[float] = []
+        step_errors: List[float] = []
+        n_rejected_steps = 0
         all_converged = True
         first_failed_step: Optional[int] = None
         stopped_gracefully = False
@@ -642,125 +831,26 @@ class TransientSolver:
         if callback is not None:
             callback(0, float(t0), u_curr.copy())
 
-        inv_dt = 1.0 / actual_dt
-        theta = self.theta
-
-        for step_idx in range(1, n_steps + 1):
-            t_old = t0 + (step_idx - 1) * actual_dt
-            t_new = t0 + step_idx * actual_dt
-            if mass_is_dynamic:
-                t_mass = t_old + theta * actual_dt
-                M = self.assembler.assemble_mass(u=u_curr, time=t_mass)
-
-            R_old = self.assembler.assemble_residual(u=u_curr, time=t_old) if theta < 1.0 else None
-            d_dofs, d_vals, free_dofs = self.assembler.dof_manager.collect_dirichlet(bcs, time=t_new)
-
-            if not self.nonlinear:
-                # Linear theta-step: evaluate J_new and R_new(0) = -f_ext(t_new) to build (M/dt + theta*J) u_new = rhs
-                J_new, R_new0 = self.assembler.assemble_system(u=np.zeros_like(u_curr), time=t_new)
-                # G(u_new) = (1/dt) M (u_new - u_curr) + theta (J_new u_new + R_new0) + (1-theta) R_old = 0
-                A = (inv_dt * M + theta * J_new).tocsr()
-                rhs = inv_dt * (M @ u_curr) - theta * R_new0
-                if R_old is not None:
-                    rhs -= (1.0 - theta) * R_old
-
-                A_ff, rhs_eff, _, _, _ = self.assembler.apply_dirichlet_elimination(
-                    A, rhs, bcs=bcs, time=t_new, lifting=True
+        if not self.adaptive:
+            for step_idx in range(1, n_steps + 1):
+                t_old = t0 + (step_idx - 1) * actual_dt
+                t_new = t0 + step_idx * actual_dt
+                u_next, n_it, gnorm, step_converged, M = self._take_single_step(
+                    u_curr, t_old, actual_dt, M, mass_is_dynamic, bcs,
+                    step_label=f"step {step_idx}/{n_steps}",
                 )
-                u_free = self.backend.solve_linear(A_ff, rhs_eff)
-                if not np.all(np.isfinite(u_free)):
-                    raise RuntimeError(
-                        f"TransientSolver step {step_idx} (t={t_new:.6g}) failed: "
-                        "linear solve produced non-finite values."
-                    )
-                u_next = self.assembler.reconstruct_solution(u_free, free_dofs, d_dofs, d_vals)
-                step_iterations.append(1)
-                step_residuals.append(float(np.linalg.norm(A_ff @ u_free - rhs_eff)) if free_dofs.size > 0 else 0.0)
-                _emit_solver_log(f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g}", self.verbose)
-            else:
-                u_next = u_curr.copy()
-                # Enforce Dirichlet values at t_new before Newton iterations so du_D = 0
-                if d_dofs.size > 0:
-                    u_next[d_dofs] = d_vals
-                ref_norm: Optional[float] = None
-                gnorm = 0.0
-                newton_iters = 0
-                step_converged = False
-                for it in range(self.max_newton_iter):
-                    J_new, R_new = self.assembler.assemble_system(
-                        u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
-                    )
-                    G = inv_dt * (M @ (u_next - u_curr)) + theta * R_new
-                    if R_old is not None:
-                        G += (1.0 - theta) * R_old
-                    g_free = G[free_dofs]
-                    gnorm = float(np.linalg.norm(g_free))
-                    newton_iters = it
-                    if not np.isfinite(gnorm):
-                        step_converged = False
-                        break
-                    if ref_norm is None:
-                        ref_norm = gnorm
-                    if _is_residual_converged(gnorm, ref_norm, self.atol, self.rtol, it):
-                        step_converged = True
-                        break
-                    J_G = (inv_dt * M + theta * J_new).tocsr()
-                    J_ff = J_G[free_dofs, :][:, free_dofs].tocsr() if d_dofs.size > 0 else J_G
-                    du_free = self.backend.solve_linear(J_ff, -g_free)
-                    if not np.all(np.isfinite(du_free)):
-                        gnorm = float("nan")
-                        step_converged = False
-                        break
-                    du_norm = float(np.linalg.norm(du_free)) if du_free.size > 0 else 0.0
-                    u_scale = max(float(np.linalg.norm(u_next[free_dofs])) if free_dofs.size > 0 else 0.0, 1.0)
-                    if du_norm <= 1e-14 * u_scale and gnorm <= self.atol:
-                        u_next[free_dofs] += du_free
-                        step_converged = True
-                        break
-                    alpha = 1.0
-                    if self.line_search:
-                        improved = False
-                        for _ in range(8):
-                            u_try = u_next.copy()
-                            u_try[free_dofs] += alpha * du_free
-                            R_try = self.assembler.assemble_residual(
-                                u=u_try, time=t_new, u_prev=u_curr, dt=actual_dt
-                            )
-                            G_try = inv_dt * (M @ (u_try - u_curr)) + theta * R_try
-                            if R_old is not None:
-                                G_try += (1.0 - theta) * R_old
-                            if float(np.linalg.norm(G_try[free_dofs])) < gnorm:
-                                improved = True
-                                break
-                            alpha *= 0.5
-                        if not improved:
-                            _SOLVER_LOGGER.warning(
-                                f"TransientSolver line search did not decrease ||G|| at step {step_idx}, "
-                                f"Newton iter {it} (continuing with damped step alpha={alpha:.3g})."
-                            )
-                    u_next[free_dofs] += alpha * du_free
-
-                if not step_converged and np.isfinite(gnorm):
-                    R_final = self.assembler.assemble_residual(
-                        u=u_next, time=t_new, u_prev=u_curr, dt=actual_dt
-                    )
-                    G_final = inv_dt * (M @ (u_next - u_curr)) + theta * R_final
-                    if R_old is not None:
-                        G_final += (1.0 - theta) * R_old
-                    gnorm = float(np.linalg.norm(G_final[free_dofs]))
-                    newton_iters = self.max_newton_iter
-                    step_converged = _is_residual_converged(
-                        gnorm, ref_norm, self.atol, self.rtol, self.max_newton_iter
-                    )
-
-                step_iterations.append(newton_iters)
+                step_iterations.append(n_it)
                 step_residuals.append(gnorm)
-                status = "converged" if step_converged else "FAILED"
-                _emit_solver_log(
-                    f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g} | "
-                    f"Newton iters = {newton_iters}, ||G|| = {gnorm:.3e} [{status}]",
-                    self.verbose,
-                )
+                step_dts.append(float(actual_dt))
+                if not self.nonlinear:
+                    _emit_solver_log(f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g}", self.verbose)
+                else:
+                    status = "converged" if step_converged else "FAILED"
+                    _emit_solver_log(
+                        f"Step {step_idx:4d}/{n_steps}: t = {t_new:.4g} | "
+                        f"Newton iters = {n_it}, ||G|| = {gnorm:.3e} [{status}]",
+                        self.verbose,
+                    )
                 if not step_converged:
                     all_converged = False
                     if first_failed_step is None:
@@ -770,6 +860,7 @@ class TransientSolver:
                         converged=False,
                         step_iterations=step_iterations,
                         step_residuals=step_residuals,
+                        step_dts=step_dts,
                         failed_step=step_idx,
                     )
                     raise RuntimeError(
@@ -778,30 +869,243 @@ class TransientSolver:
                         f"(final ||G||={gnorm:.3e})."
                     )
 
-            u_curr = u_next
-            times.append(float(t_new))
-            snapshots.append(u_curr.copy())
-            if callback is not None:
-                callback(step_idx, float(t_new), u_curr.copy())
-            if mon is not None:
-                last_r = step_residuals[-1] if step_residuals else 0.0
-                mon.record(
-                    iteration=step_idx,
-                    phase="transient",
-                    residual=last_r,
-                    rel_residual=last_r / max(step_residuals[0] if step_residuals else 1.0, 1e-30),
-                    sim_time=float(t_new),
-                    dt=float(actual_dt),
-                    linear_stats=[self.backend.last_solve_stats],
-                    u=u_curr,
-                )
-                overrides = mon.poll_controls()
-                if overrides:
-                    mon.maybe_checkpoint(u_curr, step_idx, overrides)
-                    _emit_solver_log(f"  [control] applied live overrides: {sorted(overrides.keys())}", self.verbose)
-                    if overrides.get("stop_gracefully"):
-                        stopped_gracefully = True
+                u_curr = u_next
+                times.append(float(t_new))
+                snapshots.append(u_curr.copy())
+                if callback is not None:
+                    callback(step_idx, float(t_new), u_curr.copy())
+                if mon is not None:
+                    mon.record(
+                        iteration=step_idx,
+                        phase="transient",
+                        residual=gnorm,
+                        rel_residual=gnorm / max(step_residuals[0] if step_residuals else 1.0, 1e-30),
+                        sim_time=float(t_new),
+                        dt=float(actual_dt),
+                        linear_stats=[self.backend.last_solve_stats],
+                        u=u_curr,
+                    )
+                    overrides = mon.poll_controls()
+                    if overrides:
+                        mon.maybe_checkpoint(u_curr, step_idx, overrides)
+                        _emit_solver_log(f"  [control] applied live overrides: {sorted(overrides.keys())}", self.verbose)
+                        if overrides.get("stop_gracefully"):
+                            stopped_gracefully = True
+                            break
+        else:
+            # Adaptive time-stepping with PI controller & DAE-safe differential-DOF error norm
+            dt_lo = self.dt_min if self.dt_min is not None else min(dt * 1e-4, 1e-8)
+            dt_hi = self.dt_max if self.dt_max is not None else (t_end - t0)
+            active_dt_max = dt_hi
+            active_time_rtol = self.time_rtol
+            cur_dt = float(np.clip(dt, dt_lo, active_dt_max))
+            order_p = 2 if abs(self.theta - 0.5) < 1e-6 else 1
+            k_i = 0.7 / (order_p + 1.0)
+            k_p = 0.4 / (order_p + 1.0)
+
+            # Differential-DOF mask: rows with non-zero mass (excludes algebraic pressure in NS)
+            dm = self.assembler.dof_manager
+            m_row_norm = np.asarray(np.abs(M).sum(axis=1)).ravel()
+            base_diff_mask = m_row_norm > 1e-30
+            if self.error_fields is not None:
+                field_mask = np.zeros(dm.n_dofs, dtype=bool)
+                for fname in self.error_fields:
+                    field_mask[dm.field_slices[fname]] = True
+                base_diff_mask = base_diff_mask & field_mask
+
+            t_curr = float(t0)
+            step_idx = 0
+            u_dot_prev: Optional[NDArray[np.float64]] = None
+            dt_prev: Optional[float] = None
+            err_prev: Optional[float] = None
+
+            while t_curr < t_end - 1e-12 * max(1.0, abs(t_end - t0)):
+                remaining = t_end - t_curr
+                # Snap cleanly to t_end to avoid tiny sliver steps
+                if remaining <= 1.05 * cur_dt:
+                    try_dt = remaining
+                else:
+                    try_dt = min(cur_dt, active_dt_max)
+
+                consec_rej = 0
+                while True:
+                    t_new = t_curr + try_dt
+                    _, _, free_dofs = dm.collect_dirichlet(bcs, time=t_new)
+                    free_mask = np.zeros(dm.n_dofs, dtype=bool)
+                    free_mask[free_dofs] = True
+                    diff_mask = base_diff_mask & free_mask
+
+                    u_pred: Optional[NDArray[np.float64]] = None
+                    if self.error_estimator == "predictor_corrector" and u_dot_prev is not None:
+                        u_pred = u_curr + try_dt * u_dot_prev
+
+                    if self.error_estimator == "step_doubling":
+                        u_full, n_it_f, g_f, ok_f, M_f = self._take_single_step(
+                            u_curr, t_curr, try_dt, M, mass_is_dynamic, bcs,
+                            step_label=f"adaptive full (t={t_new:.4g})",
+                            allow_linear_failure=True,
+                        )
+                        if ok_f:
+                            half_dt = 0.5 * try_dt
+                            u_mid, n_it_1, _, ok_1, M_1 = self._take_single_step(
+                                u_curr, t_curr, half_dt, M, mass_is_dynamic, bcs,
+                                step_label=f"adaptive half-1 (t={t_curr + half_dt:.4g})",
+                                allow_linear_failure=True,
+                            )
+                        else:
+                            ok_1 = False
+                        if ok_f and ok_1:
+                            u_half, n_it_2, g_2, ok_2, M_2 = self._take_single_step(
+                                u_mid, t_curr + half_dt, half_dt, M_1, mass_is_dynamic, bcs,
+                                step_label=f"adaptive half-2 (t={t_new:.4g})",
+                                allow_linear_failure=True,
+                            )
+                        else:
+                            ok_2 = False
+
+                        step_ok = ok_f and ok_1 and ok_2
+                        if step_ok:
+                            u_cand = u_half
+                            n_it = max(n_it_f, n_it_1, n_it_2)
+                            gnorm = g_2
+                            M_next = M_2
+                            d_vec = (u_half - u_full) / float((2 ** order_p) - 1)
+                            err_norm = self._compute_temporal_error_norm(
+                                d_vec, u_curr, u_cand, diff_mask, active_time_rtol
+                            )
+                        else:
+                            u_cand, n_it, gnorm, M_next, err_norm = u_curr, self.max_newton_iter, float("nan"), M, float("inf")
+                    else:
+                        u_cand, n_it, gnorm, step_ok, M_next = self._take_single_step(
+                            u_curr, t_curr, try_dt, M, mass_is_dynamic, bcs,
+                            step_label=f"adaptive step (t={t_new:.4g})",
+                            u_guess=u_pred,
+                            allow_linear_failure=True,
+                        )
+                        if step_ok:
+                            if u_pred is not None:
+                                if order_p == 2 and dt_prev is not None:
+                                    denom = 3.0 * (1.0 + dt_prev / max(try_dt, 1e-30))
+                                else:
+                                    denom = 2.0
+                                d_vec = (u_cand - u_pred) / denom
+                                err_norm = self._compute_temporal_error_norm(
+                                    d_vec, u_curr, u_cand, diff_mask, active_time_rtol
+                                )
+                            else:
+                                # Startup step 1 (no previous u_dot yet): accept with neutral error
+                                err_norm = 0.5
+                        else:
+                            err_norm = float("inf")
+
+                    # Check acceptance: nonlinear/linear converged AND temporal error <= 1.0 (or at dt_lo)
+                    accepted = step_ok and (err_norm <= 1.0 or try_dt <= dt_lo * (1.0 + 1e-9))
+                    if accepted:
+                        step_idx += 1
+                        M = M_next
+                        u_dot_prev = (u_cand - u_curr) / max(try_dt, 1e-30)
+                        dt_prev = try_dt
+                        u_curr = u_cand
+                        t_curr = t_new
+
+                        times.append(float(t_curr))
+                        snapshots.append(u_curr.copy())
+                        step_iterations.append(n_it)
+                        step_residuals.append(gnorm)
+                        step_dts.append(float(try_dt))
+                        step_errors.append(float(err_norm))
+
+                        _emit_solver_log(
+                            f"Step {step_idx:4d}: t = {t_curr:.5g} (dt = {try_dt:.3e}) | "
+                            f"err = {err_norm:.3e}, iters = {n_it}, ||G|| = {gnorm:.3e}",
+                            self.verbose,
+                        )
+
+                        # Gustafsson PI step-size update
+                        safe_err = max(err_norm, 1e-6)
+                        if err_prev is not None:
+                            fac = 0.9 * (safe_err ** (-k_i)) * (max(err_prev, 1e-6) ** k_p)
+                        else:
+                            fac = 0.9 * (safe_err ** (-1.0 / (order_p + 1.0)))
+                        fac = float(np.clip(fac, 0.25, 2.0))
+
+                        # Suppress growth when nonlinear or linear solver is straining
+                        lin_st = self.backend.last_solve_stats
+                        lin_strain = (lin_st is not None and lin_st.is_iterative and lin_st.effort_ratio > 0.60)
+                        nl_strain = (self.nonlinear and n_it > int(0.6 * self.max_newton_iter))
+                        if lin_strain or nl_strain:
+                            fac = min(fac, 1.0)
+
+                        cur_dt = float(np.clip(try_dt * fac, dt_lo, active_dt_max))
+                        err_prev = safe_err
+
+                        if callback is not None:
+                            callback(step_idx, float(t_curr), u_curr.copy())
+                        if mon is not None:
+                            mon.record(
+                                iteration=step_idx,
+                                phase="transient_adaptive",
+                                residual=gnorm,
+                                rel_residual=gnorm / max(step_residuals[0] if step_residuals else 1.0, 1e-30),
+                                sim_time=float(t_curr),
+                                dt=float(try_dt),
+                                time_error=float(err_norm),
+                                linear_stats=[self.backend.last_solve_stats],
+                                u=u_curr,
+                            )
+                            overrides = mon.poll_controls()
+                            if overrides:
+                                if "dt_max" in overrides:
+                                    active_dt_max = max(dt_lo, float(overrides["dt_max"]))
+                                if "time_rtol" in overrides:
+                                    active_time_rtol = max(1e-12, float(overrides["time_rtol"]))
+                                mon.maybe_checkpoint(u_curr, step_idx, overrides)
+                                _emit_solver_log(
+                                    f"  [control] applied live overrides: {sorted(overrides.keys())}",
+                                    self.verbose,
+                                )
+                                if overrides.get("stop_gracefully"):
+                                    stopped_gracefully = True
                         break
+
+                    # Rejected step: halve dt (or PI shrink) and retry
+                    n_rejected_steps += 1
+                    consec_rej += 1
+                    if consec_rej > self.max_rejections or try_dt <= dt_lo * (1.0 + 1e-9):
+                        all_converged = False
+                        first_failed_step = step_idx + 1
+                        if mon is not None:
+                            mon.finalize(
+                                state="failed",
+                                iteration=step_idx,
+                                residual=gnorm,
+                                rel_residual=1.0,
+                                u=u_curr,
+                                note=f"adaptive step rejected {consec_rej} times at t={t_curr:.4g}",
+                            )
+                        self.last_info = TransientInfo(
+                            converged=False,
+                            step_iterations=step_iterations,
+                            step_residuals=step_residuals,
+                            step_dts=step_dts,
+                            step_errors=step_errors,
+                            n_rejected_steps=n_rejected_steps,
+                            failed_step=first_failed_step,
+                        )
+                        raise RuntimeError(
+                            f"TransientSolver adaptive stepping failed at t={t_curr:.5g} "
+                            f"after {consec_rej} consecutive rejections (dt={try_dt:.3e}, err={err_norm:.3e})."
+                        )
+                    shrink = 0.5 if not step_ok else float(np.clip(0.85 * (err_norm ** (-1.0 / (order_p + 1.0))), 0.25, 0.6))
+                    try_dt = max(dt_lo, try_dt * shrink)
+                    _emit_solver_log(
+                        f"  [adaptive-dt] rejected step at t={t_curr:.5g} (err={err_norm:.3e}, ok={step_ok}); "
+                        f"retrying with dt={try_dt:.3e}",
+                        self.verbose,
+                    )
+
+                if stopped_gracefully:
+                    break
 
         if mon is not None:
             last_r = step_residuals[-1] if step_residuals else 0.0
@@ -816,6 +1120,9 @@ class TransientSolver:
             converged=all_converged and not stopped_gracefully,
             step_iterations=step_iterations,
             step_residuals=step_residuals,
+            step_dts=step_dts,
+            step_errors=step_errors,
+            n_rejected_steps=n_rejected_steps,
             failed_step=first_failed_step,
             stopped_gracefully=stopped_gracefully,
         )

@@ -50,6 +50,8 @@ _ALLOWED_CONTROL_KEYS = frozenset(
         "max_iter",
         "rtol",
         "atol",
+        "dt_max",
+        "time_rtol",
         "checkpoint_now",
         "stop_gracefully",
     }
@@ -171,6 +173,7 @@ class SolverMonitor:
         delta_u_rel: Optional[float] = None,
         sim_time: Optional[float] = None,
         dt: Optional[float] = None,
+        time_error: Optional[float] = None,
         pseudo_dts: Optional[Sequence[Optional[float]]] = None,
         relaxations: Optional[Sequence[float]] = None,
         linear_stats: Optional[Sequence[Optional[LinearSolveStats]]] = None,
@@ -206,6 +209,7 @@ class SolverMonitor:
             "delta_u_rel": None if delta_u_rel is None else float(delta_u_rel),
             "sim_time": None if sim_time is None else float(sim_time),
             "dt": None if dt is None else float(dt),
+            "time_error": None if time_error is None else float(time_error),
             "pseudo_dts": None if pseudo_dts is None else [None if v is None else float(v) for v in pseudo_dts],
             "relaxations": None if relaxations is None else [float(v) for v in relaxations],
             "linear_iters_total": int(total_lin_iters),
@@ -234,6 +238,7 @@ class SolverMonitor:
                 "delta_u_rel": "" if delta_u_rel is None else float(delta_u_rel),
                 "sim_time": "" if sim_time is None else float(sim_time),
                 "dt": "" if dt is None else float(dt),
+                "time_error": "" if time_error is None else float(time_error),
                 "linear_iters_total": int(total_lin_iters),
                 "linear_max_effort": round(float(max_effort), 4),
             }
