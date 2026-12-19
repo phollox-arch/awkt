@@ -77,24 +77,28 @@ python examples/airplane_mesh.py --resolution coarse
 python examples/airplane_mesh.py --resolution fine
 
 # Run SA then k-omega SST at Re_c = 1e6 on the coarse mesh
+# Run SA with two-stage self-consistent wall law & headless monitor (default)
+python examples/turbulent_airplane_rans_3d.py --resolution coarse --model sa
+
+# Run SA followed by k-omega SST comparison
 python examples/turbulent_airplane_rans_3d.py --resolution coarse --model both
 
-# Run SA only on the fine 116k-hex mesh (heavier PETSc run)
-python examples/turbulent_airplane_rans_3d.py --resolution fine --model sa
+# Run SA on the fine 116k-hex mesh, warm-started from coarse VTU
+python examples/turbulent_airplane_rans_3d.py --resolution fine --model sa --warm-start examples/results/airplane_rans_3d/airplane_sa_coarse.vtu
 ```
 
 **Exports** (`examples/results/airplane_rans_3d/`):
-- `airplane_sa_<res>.vtu` & `airplane_sa_surface_<res>.vtu` — Spalart–Allmaras volume & surface fields (`velocity`, `pressure`, `Cp`, `nu_tilde`, `eddy_viscosity_ratio`, `wall_distance`, `vorticity`, `vorticity_x`, `vorticity_mag`, `Q_criterion`).
-- `airplane_sst_<res>.vtu` & `airplane_sst_surface_<res>.vtu` — Menter `k–ω SST` volume & surface fields (with `k` and `omega`).
-- `airplane_mesh_volume_<res>.vtu` & `airplane_mesh_surface_<res>.vtu` — Mesh previews (including `scaled_jacobian` cell data).
-- `NOTES.md` — Summary metrics and ParaView filter recipes.
+- `airplane_sa_<res>.vtu` & `airplane_sa_surface_<res>.vtu` — Spalart–Allmaras volume (`velocity`, `pressure`, `Cp`, `nu_tilde`, `eddy_viscosity_ratio`, `wall_distance`, `vorticity`, `vorticity_x`, `vorticity_mag`, `Q_criterion`, `lambda2`, `delta_criterion`, `swirling_strength`, `helicity`) & surface (`Cp`, `y_plus`, `tau_w`, `Cf`, `eddy_viscosity_ratio`) fields.
+- `airplane_sst_<res>.vtu` & `airplane_sst_surface_<res>.vtu` — Optional Menter `k–ω SST` volume & surface fields.
+- `monitor/telemetry.jsonl`, `monitor/telemetry.csv`, `monitor/status.json` — Headless convergence, `y+`, and `CL`/`CD` monitor logs (with live `control.json` steering).
+- `NOTES.md` — Summary metrics (`y+` median/p95, `CL`/`CD`, downstream wingtip-wake `|omega_x|`, `Q`, `lambda2`, `lambda_ci`) and ParaView filter recipes.
 
 **Recommended ParaView Workflow**:
-1. Open `airplane_sa_surface_coarse.vtu`, color by **`Cp`** (Cool to Warm, range `[-0.85, 1.05]`), and apply **Filters → Alphabetical → Reflect** (`Plane: Y Min`) to display the full symmetric aircraft.
+1. Open `airplane_sa_surface_coarse.vtu`: inspect **`y_plus`** and **`Cf`** across the fuselage/wing/empennage, or color by **`Cp`** (Cool to Warm) and apply **Filters → Alphabetical → Reflect** (`Plane: Y Min`) to display the full aircraft.
 2. Open `airplane_sa_coarse.vtu`:
-   - **Wingtip vortex tube**: Apply **Contour** on **`Q_criterion`** (`0.05`–`0.5`), color the isosurface by **`vorticity_x`**, and apply **Reflect** (`Y Min`) to visualize both counter-rotating wingtip vortices.
+   - **Wingtip vortex tube**: Apply **Contour** on **`Q_criterion`** (`0.02`–`0.10`) or **`lambda2`** (`-0.02` to `-0.10`), color the isosurface by **`vorticity_x`** or **`swirling_strength`**, and apply **Reflect** (`Y Min`) to visualize both counter-rotating wingtip vortices.
    - **Rolling streamlines**: Apply **Stream Tracer** with a **Point Cloud** seed at `(4.6, 7.2, 0.0)` (radius `0.45`, `40` points), colored by **`vorticity_x`** or **`velocity`** magnitude.
-   - **Wake slices**: Add **Slice** filters at `x = 6.0`, `x = 10.0`, and `x = 16.0` colored by **`vorticity_x`** or **`eddy_viscosity_ratio`**.
+   - **Wake slices**: Add **Slice** filters at `x = 6.0`, `x = 9.0`, and `x = 14.0` colored by **`vorticity_x`** or **`swirling_strength`**.
 
 ---
 
