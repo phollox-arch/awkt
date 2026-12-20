@@ -54,10 +54,10 @@ LESNavierStokesForm(vel_field: 'str' = 'v', pres_field: 'str' = 'p', domains: 'S
 ```
 
 ### `class RANSNavierStokesForm`
-Coupled RANS momentum + continuity weak form reading SA ``nu_tilde`` or SST ``(k, omega)``.
+Coupled RANS momentum + continuity weak form reading SA ``nu_tilde`` or SST/EARSM ``(k, omega)``.
 
 ```python
-RANSNavierStokesForm(vel_field: 'str' = 'v', pres_field: 'str' = 'p', turb_model: 'str' = 'spalart_allmaras', nu_tilde_field: 'str' = 'nu_tilde', k_field: 'str' = 'k', omega_field: 'str' = 'omega', wall_distance: 'Optional[WallDistanceSource]' = None, domains: 'Sequence[TagIdentifier]' = (), rho: 'Optional[float]' = None, mu: 'Optional[float]' = None, stabilization: 'bool' = True, supg_scale: 'float' = 1.0, pspg_scale: 'float' = 1.0, lsic_scale: 'float' = 0.5, v_ref: 'float' = 1e-12, pressure_penalty: 'float' = 0.0, quadrature_order: 'Optional[int]' = None, name: 'str' = 'rans_navier_stokes', variable_viscosity_stabilization: 'bool' = True, log_omega: 'bool' = False) -> 'None'
+RANSNavierStokesForm(vel_field: 'str' = 'v', pres_field: 'str' = 'p', turb_model: 'str' = 'spalart_allmaras', nu_tilde_field: 'str' = 'nu_tilde', k_field: 'str' = 'k', omega_field: 'str' = 'omega', wall_distance: 'Optional[WallDistanceSource]' = None, domains: 'Sequence[TagIdentifier]' = (), rho: 'Optional[float]' = None, mu: 'Optional[float]' = None, stabilization: 'bool' = True, supg_scale: 'float' = 1.0, pspg_scale: 'float' = 1.0, lsic_scale: 'float' = 0.5, v_ref: 'float' = 1e-12, pressure_penalty: 'float' = 0.0, quadrature_order: 'Optional[int]' = None, name: 'str' = 'rans_navier_stokes', variable_viscosity_stabilization: 'bool' = True, log_omega: 'bool' = False, frame_omega: 'Optional[Sequence[float]]' = None, earsm_anisotropy_scale: 'float' = 1.0, c_tau: 'float' = 6.0) -> 'None'
 ```
 - **Key methods:**
   - `compute_element_system(ctx: 'ElementEvalContext') -> 'Tuple[NDArray[np.float64], NDArray[np.float64]]'` — Return coupled element ``(Ke, Re)`` on ``(v, p, *turb_fields)``.
@@ -79,6 +79,13 @@ KOmegaSSTForm(vel_field: 'str' = 'v', k_field: 'str' = 'k', omega_field: 'str' =
 ```
 - **Key methods:**
   - `compute_element_system(ctx: 'ElementEvalContext') -> 'Tuple[NDArray[np.float64], NDArray[np.float64]]'` — Return ``(Ke, Re)`` for SST k-omega transport.
+
+### `class WJBSLEARSMForm`
+Wallin-Johansson (2000) Baseline Explicit Algebraic Reynolds Stress Model (WJ-BSL-EARSM).
+
+```python
+WJBSLEARSMForm(vel_field: 'str' = 'v', k_field: 'str' = 'k', omega_field: 'str' = 'omega', wall_distance: 'Optional[WallDistanceSource]' = None, domains: 'Sequence[TagIdentifier]' = (), rho: 'Optional[float]' = None, mu: 'Optional[float]' = None, k_reg: 'float' = 1e-10, omega_min: 'float' = 0.001, supg: 'bool' = True, supg_scale: 'float' = 1.0, quadrature_order: 'Optional[int]' = None, name: 'str' = 'wj_bsl_earsm', log_omega: 'bool' = False, frame_omega: 'Optional[Sequence[float]]' = None, c_tau: 'float' = 6.0) -> 'None'
+```
 
 ### `class TurbulentWallLawBCForm`
 Tangential wall-shear traction boundary form using Reichardt's smooth law of the wall.

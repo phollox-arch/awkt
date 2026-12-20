@@ -194,6 +194,8 @@ class KOmegaSSTForm(WeakForm):
             np.asarray(frame_omega, dtype=np.float64) if frame_omega is not None else None
         )
         self.cc_max_factor = float(cc_max_factor)
+        self._use_earsm = False
+        self.c_tau = 6.0
 
     def _sst_residual_blocks(
         self,
@@ -212,11 +214,19 @@ class KOmegaSSTForm(WeakForm):
         """Evaluate ``(Re_k, Re_w)`` of shapes ``(E, N)`` for Menter SST 2003 (raw or log-omega)."""
         nu_mol = mu_mol / np.maximum(rho, 1e-16)
         w_phys = _decode_omega(w_val, self.log_omega)
-        mu_t, k_pos, w_pos, _f2 = _sst_eddy_viscosity_and_blend(
-            k_val, w_phys, grad_v, d_w, rho, mu_mol, k_reg=self.k_reg, omega_min=self.omega_min
-        )
         beta_star = 0.09
         sig_w2 = 0.856
+
+        if self._use_earsm:
+            from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+            mu_t, _a_ex, pk_raw, k_pos, w_pos, _c_mu_eff = _earsm_wallin_johansson(
+                k_val, w_phys, grad_v, rho, mu_mol, frame_omega=self.frame_omega, c_tau=self.c_tau
+            )
+        else:
+            mu_t, k_pos, w_pos, _f2 = _sst_eddy_viscosity_and_blend(
+                k_val, w_phys, grad_v, d_w, rho, mu_mol, k_reg=self.k_reg, omega_min=self.omega_min
+            )
 
         gk_gw_dof = np.sum(grad_k * grad_w, axis=-1)
         # In log_omega mode: grad(omega) / omega = grad(ln omega), so w cancels cleanly
@@ -228,22 +238,33 @@ class KOmegaSSTForm(WeakForm):
         )
         f1 = np.tanh(np.power(np.minimum(arg1, 20.0), 4))
 
-        sig_k = 0.85 * f1 + 1.0 * (1.0 - f1)
-        sig_w = 0.50 * f1 + 0.856 * (1.0 - f1)
-        beta = 0.075 * f1 + 0.0828 * (1.0 - f1)
-        gamma = (5.0 / 9.0) * f1 + 0.44 * (1.0 - f1)
+        if self._use_earsm:
+            # Menter Baseline (BSL) constants (inner sigma_k1 = 0.50)
+            sig_k = 0.50 * f1 + 1.0 * (1.0 - f1)
+            sig_w = 0.50 * f1 + 0.856 * (1.0 - f1)
+            beta = 0.075 * f1 + 0.0828 * (1.0 - f1)
+            gamma = 0.5532 * f1 + 0.4404 * (1.0 - f1)
+        else:
+            sig_k = 0.85 * f1 + 1.0 * (1.0 - f1)
+            sig_w = 0.50 * f1 + 0.856 * (1.0 - f1)
+            beta = 0.075 * f1 + 0.0828 * (1.0 - f1)
+            gamma = (5.0 / 9.0) * f1 + 0.44 * (1.0 - f1)
 
         diff_k = mu_mol + sig_k * mu_t
         diff_w = mu_mol + sig_w * mu_t
 
         eps = 0.5 * (grad_v + np.swapaxes(grad_v, -1, -2))
-        s_sq = 2.0 * np.sum(eps * eps, axis=(-2, -1))
-        pk_raw = mu_t * s_sq
         pk_cap = 10.0 * beta_star * rho * k_pos * w_pos
-        p_k = np.minimum(pk_raw, pk_cap)
-        # Algebraically cancel mu_t in omega production to avoid 0/0 spikes near k=0 walls
-        nu_t = np.maximum(mu_t / np.maximum(rho, 1e-16), 1e-16)
-        prod_w = gamma * rho * np.minimum(s_sq, pk_cap / (rho * nu_t))
+        if self._use_earsm:
+            p_k = np.minimum(pk_raw, pk_cap)
+            prod_w = gamma * (w_pos / np.maximum(k_pos, self.k_reg)) * p_k
+        else:
+            s_sq = 2.0 * np.sum(eps * eps, axis=(-2, -1))
+            pk_raw = mu_t * s_sq
+            p_k = np.minimum(pk_raw, pk_cap)
+            # Algebraically cancel mu_t in omega production to avoid 0/0 spikes near k=0 walls
+            nu_t = np.maximum(mu_t / np.maximum(rho, 1e-16), 1e-16)
+            prod_w = gamma * rho * np.minimum(s_sq, pk_cap / (rho * nu_t))
 
         if self.curvature_correction:
             ds_dt_eff = (
@@ -451,23 +472,14 @@ def evaluate_turbulence_eddy_viscosity(
         mu_t_n = mu_t[0]
         return {"eddy_viscosity": mu_t_n, "viscosity_ratio": mu_t_n / max(float(mu), 1e-16)}
 
-    if tm == "k_omega_sst":
+    if tm in ("k_omega_sst", "wj_bsl_earsm"):
         k_val = _smooth_pos(dof_manager.extract_field(solution, k_field), eps=1e-12)
         w_raw = dof_manager.extract_field(solution, omega_field)
         w_val = _decode_omega(w_raw, log_omega) if log_omega else _smooth_max(w_raw, 1e-3, eps=1e-4)
-        if wall_distance is not None and vel_field in dof_manager.fields:
+        if (tm == "wj_bsl_earsm" or wall_distance is not None) and vel_field in dof_manager.fields:
             from awkt.assembly.numba_kernels import compute_volume_kinematics_numba
             from awkt.mesh.quadrature import get_quadrature
             from awkt.mesh.reference_elements import get_reference_element
-
-            if callable(wall_distance):
-                try:
-                    d_w_nodal = np.asarray(wall_distance(geometry.coords, 0.0), dtype=np.float64)
-                except TypeError:
-                    d_w_nodal = np.asarray(wall_distance(geometry.coords), dtype=np.float64)
-            else:
-                d_w_nodal = np.broadcast_to(np.asarray(wall_distance, dtype=np.float64), (geometry.n_nodes,)).copy()
-            d_w_nodal = np.maximum(d_w_nodal, 1e-8)
 
             v_nodal = dof_manager.extract_field(solution, vel_field)
             d = geometry.spatial_dim
@@ -489,6 +501,33 @@ def evaluate_turbulence_eddy_viscosity(
             active = lump > 0.0
             grad_nodal = np.zeros_like(grad_acc)
             grad_nodal[active] = grad_acc[active] / lump[active, None, None]
+
+            if tm == "wj_bsl_earsm":
+                from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+                mu_t, _a_ex, _pk, _kp, _wp, c_mu_eff = _earsm_wallin_johansson(
+                    k_val[None, :],
+                    w_val[None, :],
+                    grad_nodal[None, :, :, :],
+                    rho_arr,
+                    mu_arr,
+                )
+                mu_t_n = mu_t[0]
+                return {
+                    "eddy_viscosity": mu_t_n,
+                    "viscosity_ratio": mu_t_n / max(float(mu), 1e-16),
+                    "c_mu_eff": c_mu_eff[0],
+                }
+
+            if callable(wall_distance):
+                try:
+                    d_w_nodal = np.asarray(wall_distance(geometry.coords, 0.0), dtype=np.float64)
+                except TypeError:
+                    d_w_nodal = np.asarray(wall_distance(geometry.coords), dtype=np.float64)
+            else:
+                d_w_nodal = np.broadcast_to(np.asarray(wall_distance, dtype=np.float64), (geometry.n_nodes,)).copy()
+            d_w_nodal = np.maximum(d_w_nodal, 1e-8)
+
             mu_t, _, _, _ = _sst_eddy_viscosity_and_blend(
                 k_val[None, :],
                 w_val[None, :],
@@ -502,4 +541,6 @@ def evaluate_turbulence_eddy_viscosity(
             mu_t_n = float(rho) * k_val / w_val
         return {"eddy_viscosity": mu_t_n, "viscosity_ratio": mu_t_n / max(float(mu), 1e-16)}
 
-    raise ValueError(f"Unsupported RANS model {model!r}; expected 'spalart_allmaras' or 'k_omega_sst'.")
+    raise ValueError(
+        f"Unsupported RANS model {model!r}; expected 'spalart_allmaras', 'k_omega_sst', or 'wj_bsl_earsm'."
+    )

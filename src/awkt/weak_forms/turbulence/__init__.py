@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Turbulence modeling subpackage: LES (Smagorinsky/WALE/Vreman), Reichardt wall law, SA & k-omega SST."""
+"""Turbulence modeling subpackage: LES, Reichardt wall law, SA, k-omega SST, and WJ-BSL-EARSM."""
 
 from awkt.weak_forms.turbulence.common import (
     WallDistanceSource,
@@ -25,6 +25,10 @@ from awkt.weak_forms.turbulence.common import (
     _sst_eddy_viscosity_and_blend,
     compute_wall_distance,
     make_wall_distance_callable,
+)
+from awkt.weak_forms.turbulence.earsm import (
+    WJBSLEARSMForm,
+    _earsm_wallin_johansson,
 )
 from awkt.weak_forms.turbulence.les import LESNavierStokesForm
 from awkt.weak_forms.turbulence.rans import RANSNavierStokesForm
@@ -46,6 +50,7 @@ __all__ = [
     "RANSNavierStokesForm",
     "SpalartAllmarasForm",
     "TurbulentWallLawBCForm",
+    "WJBSLEARSMForm",
     "WallDistanceSource",
     "compute_wall_distance",
     "evaluate_turbulence_eddy_viscosity",

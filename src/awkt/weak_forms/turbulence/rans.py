@@ -35,11 +35,13 @@ from awkt.weak_forms.turbulence.common import (
 )
 
 class RANSNavierStokesForm(IncompressibleNavierStokesForm):
-    """Coupled RANS momentum + continuity weak form reading SA ``nu_tilde`` or SST ``(k, omega)``.
+    """Coupled RANS momentum + continuity weak form reading SA ``nu_tilde`` or SST/EARSM ``(k, omega)``.
 
-    Pairs additively on the same ``DOFManager`` with either :class:`SpalartAllmarasForm`
-    (``turb_model='spalart_allmaras'``) or :class:`KOmegaSSTForm` (``turb_model='k_omega_sst'``).
-    Assembles momentum-pressure blocks plus exact ``K_{v, turb}`` eddy-viscosity tangents.
+    Pairs additively on the same ``DOFManager`` with :class:`SpalartAllmarasForm`
+    (``turb_model='spalart_allmaras'``), :class:`KOmegaSSTForm` (``turb_model='k_omega_sst'``),
+    or :class:`WJBSLEARSMForm` (``turb_model='wj_bsl_earsm'``).
+    Assembles momentum-pressure blocks, nonlinear EARSM extra-anisotropy stress (when active),
+    and ``K_{v, turb}`` eddy-viscosity tangents.
     """
 
     def __init__(
@@ -64,12 +66,15 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         name: str = "rans_navier_stokes",
         variable_viscosity_stabilization: bool = True,
         log_omega: bool = False,
+        frame_omega: Optional[Sequence[float]] = None,
+        earsm_anisotropy_scale: float = 1.0,
+        c_tau: float = 6.0,
     ) -> None:
         """Initialize coupled RANS incompressible Navier-Stokes weak form."""
         tm = turb_model.lower()
-        if tm not in ("spalart_allmaras", "k_omega_sst"):
+        if tm not in ("spalart_allmaras", "k_omega_sst", "wj_bsl_earsm"):
             raise ValueError(
-                f"Unknown turb_model {turb_model!r}; expected 'spalart_allmaras' or 'k_omega_sst'."
+                f"Unknown turb_model {turb_model!r}; expected 'spalart_allmaras', 'k_omega_sst', or 'wj_bsl_earsm'."
             )
         super().__init__(
             vel_field=vel_field,
@@ -92,6 +97,11 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         self.omega_field = omega_field
         self.wall_distance = wall_distance
         self.log_omega = bool(log_omega)
+        self.frame_omega = (
+            np.asarray(frame_omega, dtype=np.float64) if frame_omega is not None else None
+        )
+        self.earsm_anisotropy_scale = float(earsm_anisotropy_scale)
+        self.c_tau = float(c_tau)
         self.rho = float(rho) if rho is not None else None
         self.requires_material = self.rho is None or self.mu is None
         self.turb_fields: Tuple[str, ...] = (
@@ -112,6 +122,19 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
         if self.turb_model == "spalart_allmaras":
             mu_t, _ = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
+        elif self.turb_model == "wj_bsl_earsm":
+            from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+            w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
+            mu_t, _, _, _, _, _ = _earsm_wallin_johansson(
+                ctx.field_values[self.k_field],
+                w_phys,
+                ctx.field_gradients[self.vel_field],
+                rho,
+                mu_mol,
+                frame_omega=self.frame_omega,
+                c_tau=self.c_tau,
+            )
         else:
             d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
             w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
@@ -132,6 +155,20 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
         if self.turb_model == "spalart_allmaras":
             mu_t, _ = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
+            return mu_mol + mu_t, None, None
+        if self.turb_model == "wj_bsl_earsm":
+            from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+            w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
+            mu_t, _, _, _, _, _ = _earsm_wallin_johansson(
+                ctx.field_values[self.k_field],
+                w_phys,
+                grad_v,
+                rho,
+                mu_mol,
+                frame_omega=self.frame_omega,
+                c_tau=self.c_tau,
+            )
             return mu_mol + mu_t, None, None
 
         d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
@@ -163,10 +200,30 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         if not compute_jacobian:
             Re_vp = super().compute_element_residual(ctx)
             E, N, d = ctx.n_elem, ctx.n_nodes, ctx.spatial_dim
-            n_vp = N * d + n_p
+            n_v = N * d
+            n_vp = n_v + n_p
             n_t = len(self.turb_fields) * N
             Re = np.zeros((E, n_vp + n_t), dtype=np.float64)
             Re[:, :n_vp] = Re_vp
+            if self.turb_model == "wj_bsl_earsm" and self.earsm_anisotropy_scale != 0.0:
+                from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+                assert ctx.grad_N is not None
+                rho, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
+                w_phys = _decode_omega(ctx.field_values[self.omega_field], self.log_omega)
+                _, a_ex, _, k_pos, _, _ = _earsm_wallin_johansson(
+                    ctx.field_values[self.k_field],
+                    w_phys,
+                    ctx.field_gradients[self.vel_field],
+                    rho,
+                    mu_mol,
+                    frame_omega=self.frame_omega,
+                    c_tau=self.c_tau,
+                )
+                Re_ex = -self.earsm_anisotropy_scale * np.einsum(
+                    "eq,eq,eqij,eqaj,eq->eai", rho, k_pos, a_ex, ctx.grad_N, ctx.jxw
+                )
+                Re[:, :n_v] += Re_ex.reshape(E, n_v)
             return None, Re
 
         Ke_vp, Re_vp = super().compute_element_system(ctx)
@@ -187,9 +244,66 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         rho, bf = self._eval_rho_and_force(ctx)
         _, mu_mol = _eval_molecular_rho_mu(ctx, self.rho, self.mu)
 
+        d_tau_ex_list: Optional[list] = None
         if self.turb_model == "spalart_allmaras":
             mu_t, dmu_dnt = _sa_eddy_viscosity(ctx.field_values[self.nu_tilde_field], rho, mu_mol)
             dmu_list = [dmu_dnt]
+        elif self.turb_model == "wj_bsl_earsm":
+            from awkt.weak_forms.turbulence.earsm import _earsm_wallin_johansson
+
+            k_val = ctx.field_values[self.k_field]
+            w_raw = ctx.field_values[self.omega_field]
+            w_phys = _decode_omega(w_raw, self.log_omega)
+            mu_t, a_ex, _, k_pos, _, _ = _earsm_wallin_johansson(
+                k_val, w_phys, grad_v, rho, mu_mol, frame_omega=self.frame_omega, c_tau=self.c_tau
+            )
+            if self.earsm_anisotropy_scale != 0.0:
+                Re_ex = -self.earsm_anisotropy_scale * np.einsum(
+                    "eq,eq,eqij,eqaj,eq->eai", rho, k_pos, a_ex, ctx.grad_N, ctx.jxw
+                )
+                Re[:, :n_v] += Re_ex.reshape(E, n_v)
+            eps_k = 1e-7 * max(float(np.max(np.abs(k_val))), 1e-4)
+            eps_w = 1e-7 * max(float(np.max(np.abs(w_raw))), 1.0)
+            mu_kp, aex_kp, _, kp_p, _, _ = _earsm_wallin_johansson(
+                k_val + eps_k, w_phys, grad_v, rho, mu_mol, frame_omega=self.frame_omega, c_tau=self.c_tau
+            )
+            mu_km, aex_km, _, kp_m, _, _ = _earsm_wallin_johansson(
+                k_val - eps_k, w_phys, grad_v, rho, mu_mol, frame_omega=self.frame_omega, c_tau=self.c_tau
+            )
+            mu_wp, aex_wp, _, k_wp, _, _ = _earsm_wallin_johansson(
+                k_val,
+                _decode_omega(w_raw + eps_w, self.log_omega),
+                grad_v,
+                rho,
+                mu_mol,
+                frame_omega=self.frame_omega,
+                c_tau=self.c_tau,
+            )
+            mu_wm, aex_wm, _, k_wm, _, _ = _earsm_wallin_johansson(
+                k_val,
+                _decode_omega(w_raw - eps_w, self.log_omega),
+                grad_v,
+                rho,
+                mu_mol,
+                frame_omega=self.frame_omega,
+                c_tau=self.c_tau,
+            )
+            dmu_list = [(mu_kp - mu_km) / (2.0 * eps_k), (mu_wp - mu_wm) / (2.0 * eps_w)]
+            if self.earsm_anisotropy_scale != 0.0:
+                scale = self.earsm_anisotropy_scale
+                dtau_dk = (
+                    scale
+                    * rho[:, :, None, None]
+                    * (kp_p[:, :, None, None] * aex_kp - kp_m[:, :, None, None] * aex_km)
+                    / (2.0 * eps_k)
+                )
+                dtau_dw = (
+                    scale
+                    * rho[:, :, None, None]
+                    * (k_wp[:, :, None, None] * aex_wp - k_wm[:, :, None, None] * aex_wm)
+                    / (2.0 * eps_w)
+                )
+                d_tau_ex_list = [dtau_dk, dtau_dw]
         else:
             d_w = _eval_wall_distance_from_ctx(ctx, self.wall_distance)
             k_val = ctx.field_values[self.k_field]
@@ -253,6 +367,10 @@ class RANSNavierStokesForm(IncompressibleNavierStokesForm):
         for t_idx, dmu_dphi in enumerate(dmu_list):
             col_offset = n_vp + t_idx * N
             K_v_phi = np.einsum("eq,eqij,eqaj,qb,eq->eaib", dmu_dphi, two_eps, ctx.grad_N, ctx.N, ctx.jxw)
+            if d_tau_ex_list is not None:
+                K_v_phi = K_v_phi - np.einsum(
+                    "eqij,eqaj,qb,eq->eaib", d_tau_ex_list[t_idx], ctx.grad_N, ctx.N, ctx.jxw
+                )
             if dtau_dmu is not None and r_m is not None:
                 dtau_dphi = dtau_dmu * dmu_dphi
                 if self.supg_scale != 0.0 and v_dot_gN is not None and tau_supg_r is not None:

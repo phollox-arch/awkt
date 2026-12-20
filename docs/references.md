@@ -136,6 +136,10 @@ Spalart, P. R., & Shur, M. L. (1997). *On the sensitization of turbulence models
 Smirnov, P. E., & Menter, F. R. (2009). *Sensitization of the SST Turbulence Model to Rotation and Curvature by Applying the Spalart–Shur Correction Term*. Journal of Turbomachinery, 131(4), 041010.
 - **DOI**: [10.1115/1.3070573](https://doi.org/10.1115/1.3070573)
 
+### Wallin and Johansson (2000)
+Wallin, S., & Johansson, A. V. (2000). *An explicit algebraic Reynolds stress model for incompressible and compressible turbulent flows*. Journal of Fluid Mechanics, 403, 89–132.
+- **DOI**: [10.1017/S0022112099007004](https://doi.org/10.1017/S0022112099007004)
+
 ### Driver and Seegmiller (1985)
 Driver, D. M., & Seegmiller, H. L. (1985). *Features of a reattaching turbulent shear layer in divergent channel flow*. AIAA Journal, 23(2), 163–171.
 - **DOI**: [10.2514/3.8890](https://doi.org/10.2514/3.8890)

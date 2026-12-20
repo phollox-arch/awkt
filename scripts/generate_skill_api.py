@@ -58,6 +58,7 @@ FLUID_WF_NAMES = [
     "RANSNavierStokesForm",
     "SpalartAllmarasForm",
     "KOmegaSSTForm",
+    "WJBSLEARSMForm",
     "TurbulentWallLawBCForm",
     "compute_wall_distance",
     "make_wall_distance_callable",
