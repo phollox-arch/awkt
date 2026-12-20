@@ -7,6 +7,22 @@ description: Run end-to-end multiphysics finite element simulations (CFD, turbul
 
 Use this skill to design, mesh, solve, and postprocess finite element simulations with **AWKT** (`Accelerated Weak-form Kernel Toolkit`).
 
+## 0. Agent Roles & Permissions (`AWKT_AGENT_ROLE`)
+
+Check the `AWKT_AGENT_ROLE` environment variable (defaults to `user` when unset):
+
+- **`user` role (default — read-only AWKT):**
+  - May read AWKT docs/templates/skills and run simulations via `.venv/bin/python` inside the user's own writable run directory.
+  - **Must never** run `git`, `pip`, or modify files under `src/awkt/`, `skills/`, `scripts/`, or `.venv/`.
+  - If a requested feature or bug fix requires updating AWKT, inform the user to ask the admin to run an update.
+- **`admin` role (pull-only deployment manager):**
+  - May update AWKT from GitHub and rebuild the skill API references by running:
+    ```bash
+    ./scripts/update_awkt.sh
+    ```
+    (Uses `git pull --ff-only`, syncs dependencies if `pyproject.toml` changed, runs `scripts/generate_skill_api.py`, and verifies with `pytest -q`.)
+  - On deployed hosts (e.g. a VPS), keep the repo **pull-only** — do not edit `src/awkt/` directly on the server so fast-forward updates never conflict.
+
 ## 1. Field-to-Solution Agent Workflow (Photo / Sketch / Prompt → Result)
 
 When a user sends a photo, hand sketch, or brief engineering description (e.g., over chat or Telegram):
@@ -128,7 +144,7 @@ mdb.register("fluid", rans.name, mat)
 mdb.register("fluid", sst.name, mat)
 
 asm = Assembler(geom, dof, [rans, sst], mdb)
-monitor = SolverMonitor(output_dir="results/run_01", telemetry_format="both")
+monitor = SolverMonitor(monitor_dir="results/run_01", telemetry_format="both")
 solver = SegregatedCoupledSolver(
     asm,
     field_groups=[("v", "p"), ("k", "omega")],
