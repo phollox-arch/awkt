@@ -23,6 +23,11 @@ dependencies = [
 dev = [
     "pytest-cov>=4.1",
 ]
+agent = [
+    "gmsh>=4.11",
+    "matplotlib>=3.8",
+    "fpdf2>=2.7",
+]
 gmsh = [
     "gmsh>=4.11",
 ]

@@ -28,12 +28,13 @@ As a backronym, **AWKT** stands for **A**ccelerated **W**eak-form **K**ernel **T
 - **Weak Forms (`awkt.weak_forms`)**: Residual/Jacobian/Mass formulation for linear, nonlinear, transient, and eigenvalue problems, including coupled multiphysics (`ThermoElasticityForm`), steady/transient Navier–Stokes (`IncompressibleNavierStokesForm`), rotating-frame `MRFNavierStokesForm`, non-Newtonian rheology, turbulence modeling (`LESNavierStokesForm` Smagorinsky/WALE/Vreman, `RANSNavierStokesForm`, `SpalartAllmarasForm`, `KOmegaSSTForm`, `TurbulentWallLawBCForm`), per-element (DG0) 2nd-order tensor transport, structural beams/pipes/shells, radiation, electromagnetics, and mixed boundary conditions.
 - **DOFs & Numba Assembly (`awkt.dof`, `awkt.assembly`)**: Monolithic `DOFManager` (nodal and element-wise DG0 DOFs) and Numba `@njit(parallel=True)` colored sparse CSR assembly + isoparametric Jacobian & facet kernels, with symmetric Dirichlet elimination.
 - **Solvers, Postprocessing & I/O (`awkt.solvers`, `awkt.postprocess`, `awkt.io`)**: `LinearStaticSolver`, `NewtonRaphsonSolver` (with optional `pseudo_dt="auto"` PTC/SER), `TransientSolver` (fixed or adaptive PI time-stepping with DAE-safe predictor–corrector / step-doubling error control), `SegregatedCoupledSolver` (per-group backends, `ContinuationController`, `pseudo_dts="auto"`), headless `SolverMonitor` (`telemetry.jsonl`/`telemetry.csv`, `status.json`, live `control.json` steering), `SciPyBackend` & `PETScBackend` (`LinearSolveStats`, `EigenSolver`, `solve_stability`), vortex/eddy identification (`Q`, $\lambda_2$, $\Delta$, $\lambda_{ci}$, vorticity, helicity), 2D/3D steady & transient **FTLE** (`rkf45` / `rk4`), in-place `.vtu` field appending (`append_vtu_fields`), mesh-to-mesh VTU field transfer, plus Gmsh `.msh` reader and VTK/VTU writer.
+- **Agent-Ready Skill (`skills/awkt/SKILL.md`)**: Bundled `SKILL.md` workflow + auto-generated pseudo-API references (`skills/awkt/references/`) so AI coding/chat agents (Antigravity, Gemini CLI, Claude Code, or headless VPS/Telegram bots) can go from a photo, sketch, or engineering prompt directly to a Gmsh mesh, converged AWKT solution, and phone-friendly visual/PDF summary without reading the codebase or opening CAD/ParaView.
 
 ## Requirements & Platform Support
 
 - **Operating System**: Cross-platform — runs natively on **Windows**, **Linux**, and **macOS** anywhere Python `>= 3.10` can execute (core solver uses pure Python + standard wheels; optional `[petsc]` / `[slepc]` extras require Linux/macOS or WSL2/conda on Windows).
 - **Core dependencies**: `numpy`, `scipy`, `numba`, `meshio`, `CoolProp`, `pytest`
-- **Optional extras**: `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `petsc4py` (`[petsc]`), `slepc4py` (`[slepc]`), and `matplotlib` (optional bifurcation diagrams in LSA examples)
+- **Optional extras**: `pytest-cov` (`[dev]`), `gmsh` (`[gmsh]`), `gmsh` + `matplotlib` + `fpdf2` (`[agent]` — CAD-free meshing, PNG contour/residual plots, and pure-Python PDF reports with no LaTeX/Cairo required), `petsc4py` (`[petsc]`), `slepc4py` (`[slepc]`)
 - **Workflow & Recommended Editors**: AWKT is **command-line and script-driven** (simulations are written as `.py` scripts and launched from a terminal, with external GUIs such as Gmsh and ParaView used for meshing and visualization). Any Python editor with syntax highlighting works well:
   - **VS Code** (recommended — combines syntax highlighting with a built-in terminal),
   - **Spyder** (all-in-one scientific Python IDE with editor and console), or
@@ -72,6 +73,21 @@ pytest
 *(On Linux/macOS you can alternatively run the bundled helper script: `chmod +x scripts/setup_venv.sh && ./scripts/setup_venv.sh`.)*
 
 See [`docs/README.md`](./docs/README.md) for the toolbox primer, [`docs/examples/README.md`](./docs/examples/README.md) for worked examples, and [`templates/README.md`](./templates/README.md) for copy-paste simulation starter scripts.
+
+## Agent Skill (`skills/awkt/`)
+
+AWKT ships with a built-in AI agent skill in [`skills/awkt/SKILL.md`](./skills/awkt/SKILL.md) paired with auto-generated domain API references under [`skills/awkt/references/`](./skills/awkt/references/):
+
+- **Zero-CAD / Zero-ParaView field workflow**: Point an agent (Antigravity, Gemini CLI, Claude Code, or a headless Telegram/VPS bot) at `skills/awkt/SKILL.md` to extract geometry and boundary conditions from a photo or sketch, run dimensionless sanity checks, build and verify a Gmsh mesh, solve with `SolverMonitor`, and return PNG plots + a concise engineering summary (or pure-Python PDF).
+- **Install agent extras** (all pure-wheel/pure-Python, no LaTeX or Cairo needed):
+  ```bash
+  pip install -e ".[agent]"
+  ```
+- **Keep API references in sync** after editing `src/awkt/`:
+  ```bash
+  python scripts/generate_skill_api.py          # regenerate skills/awkt/references/api_*.md
+  python scripts/generate_skill_api.py --check  # verify references match current code
+  ```
 
 ## Roadmap: features still to be included
 
