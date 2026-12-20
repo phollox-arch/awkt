@@ -48,3 +48,6 @@ cases/
 .idea/
 *.swp
 *.swo
+
+# Local notes
+FEEDBACK.md

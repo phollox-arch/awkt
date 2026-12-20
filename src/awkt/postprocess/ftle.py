@@ -34,9 +34,9 @@ from pathlib import Path
 from typing import Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from numba import njit, prange
 from numpy.typing import NDArray
 
+from awkt.assembly.numba_kernels import njit, prange
 from awkt.dof.dof_manager import DOFManager
 from awkt.io.vtk_writer import append_vtu_fields, read_pvd, read_vtu_geometry
 from awkt.mesh.geometry import Geometry

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib
 import warnings
 import numpy as np
 import pytest
@@ -38,13 +39,20 @@ from awkt import (
 from tests.conftest import make_unit_square_mesh
 
 
+_COMPILED_SUBMODULES = {
+    "petsc4py": "petsc4py.PETSc",
+    "slepc4py": "slepc4py.SLEPc",
+}
+
+
 def _require_optional_pkg(module_name: str, extra_name: str) -> None:
-    """Warn and skip (never error) when an optional PETSc/SLEPc backend package is absent."""
+    """Warn and skip (never error) when an optional PETSc/SLEPc backend package or MPI runtime is unavailable."""
+    target = _COMPILED_SUBMODULES.get(module_name, module_name)
     try:
-        __import__(module_name)
-    except ImportError:
+        importlib.import_module(target)
+    except (ImportError, OSError) as exc:
         msg = (
-            f"Optional dependency '{module_name}' is missing in this environment; "
+            f"Optional dependency '{target}' is unavailable in this environment ({exc}); "
             f"skipping {module_name} backend test (install via `pip install -e .[{extra_name}]`)."
         )
         warnings.warn(msg, UserWarning, stacklevel=2)
